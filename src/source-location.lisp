@@ -1,0 +1,154 @@
+;;;; source-location.lisp --- Where did that assertion come from?
+;;;;
+;;;; HERE expands to an opaque location object.  RESOLVE-LOCATION turns it
+;;;; into file/line/column, and is called ONLY when something fails, so a
+;;;; passing run never touches the filesystem.
+;;;;
+;;;; On SBCL this is exact to the assertion form.  Note the trap: calling
+;;;; (sb-c:source-location) inside a macro's *body* yields the macro's own
+;;;; definition site, identically for every call site.  It must be emitted
+;;;; into the expansion so the compiler expands it at the call site -- which
+;;;; is what HERE does.
+
+(in-package #:meridian)
+
+(defstruct (location (:constructor %make-location))
+  (file nil)
+  (native nil)
+  (package-name nil)
+  (line nil)
+  (column nil)
+  (resolved-p nil))
+
+(defmacro here ()
+  "Expand to a LOCATION for this very form.  Must appear in a macroexpansion."
+  #+sbcl
+  `(%make-location :native (sb-c:source-location)
+                   :package-name ,(package-name *package*))
+  #-sbcl
+  `(%make-location :file ,(let ((p (or *compile-file-pathname* *load-pathname*)))
+                            (and p (namestring p)))
+                   :package-name ,(package-name *package*)))
+
+;;; ------------------------------------------------------------------
+;;; Reading a source file back, recording where each list started.
+
+(defun file-text (file)
+  (handler-case
+      (with-open-file (s file :external-format :utf-8)
+        (let ((text (make-string (file-length s))))
+          (subseq text 0 (read-sequence text s))))
+    (error () nil)))
+
+(defun recording-readtable (table)
+  "A readtable that records, in TABLE, the start offset of every list read."
+  (let* ((rt (copy-readtable))
+         (inner (get-macro-character #\( rt)))
+    (set-macro-character
+     #\(
+     (lambda (stream char)
+       (let* ((start (1- (file-position stream)))
+              (form (funcall inner stream char)))
+         (when (consp form)
+           (setf (gethash form table) start))
+         form))
+     nil rt)
+    rt))
+
+(defun read-toplevel-form (text n package-name)
+  "Read the Nth (0-based) toplevel form of TEXT.
+Returns (values form offset-table)."
+  (with-input-from-string (stream text)
+    (let* ((table (make-hash-table :test 'eq))
+           (*readtable* (recording-readtable table))
+           (*package* (or (find-package (or package-name :cl-user))
+                          (find-package :cl-user)))
+           ;; Never re-run #. at failure-report time.
+           (*read-eval* nil))
+      (dotimes (i n) (read stream))
+      (values (read stream) table))))
+
+#+sbcl
+(defun subform-by-number (form number)
+  "Walk FORM to the subform SBCL numbered NUMBER."
+  (let ((translations (sb-di:form-number-translations form 0)))
+    (when (< -1 number (length translations))
+      (let ((path (cdr (reverse (cdr (aref translations number))))))
+        (dolist (index path form)
+          (unless (consp form) (return nil))
+          (setf form (nth index form)))))))
+
+(defun line-and-column (text offset)
+  (let ((line 1)
+        (bol 0)
+        (limit (min offset (length text))))
+    (dotimes (i limit)
+      (when (char= (char text i) #\Newline)
+        (incf line)
+        (setf bol (1+ i))))
+    (values line (1+ (- limit bol)))))
+
+;;; ------------------------------------------------------------------
+;;; Fallback: find a toplevel definition textually.  Not exact, but every
+;;; implementation can do it, and it beats having no line at all.
+
+(defun definition-line (file name)
+  "Line of the (DEFTEST NAME ...) form in FILE, by textual search."
+  (let ((text (file-text file)))
+    (when text
+      (let ((needle (format nil "(deftest ~a" (string-downcase (string name))))
+            (lowered (string-downcase text)))
+        (let ((pos (search needle lowered)))
+          (when pos (values (line-and-column text pos))))))))
+
+;;; ------------------------------------------------------------------
+
+(defun resolve-location (location)
+  "Fill in LOCATION's file, line and column.  Returns LOCATION.
+Never signals: an unresolvable location is still a usable one."
+  (when (and location (not (location-resolved-p location)))
+    (setf (location-resolved-p location) t)
+    (ignore-errors (%resolve location)))
+  location)
+
+(defun %resolve (location)
+  #+sbcl
+  (let ((native (location-native location)))
+    (when native
+      (let ((namestring (sb-c:definition-source-location-namestring native))
+            (toplevel (sb-c:definition-source-location-toplevel-form-number native))
+            (number (sb-c:definition-source-location-form-number native)))
+        (setf (location-file location) namestring)
+        (when (and namestring toplevel)
+          (let ((text (file-text namestring)))
+            (when text
+              (multiple-value-bind (form table)
+                  (read-toplevel-form text toplevel (location-package-name location))
+                (let* ((target (or (and number (subform-by-number form number)) form))
+                       (offset (or (gethash target table) (gethash form table))))
+                  (when offset
+                    (multiple-value-bind (line column) (line-and-column text offset)
+                      (setf (location-line location) line
+                            (location-column location) column)))))))))))
+  #-sbcl
+  nil)
+
+(defun location-string (location)
+  "A short, editor-clickable rendering, or NIL if we know nothing."
+  (when location
+    (resolve-location location)
+    (let ((file (location-file location))
+          (line (location-line location))
+          (column (location-column location)))
+      (when file
+        (format nil "~a~@[:~d~]~@[:~d~]"
+                (shorten-path file) line (and line column))))))
+
+(defun shorten-path (file)
+  "Render FILE relative to *DEFAULT-PATHNAME-DEFAULTS* when that is shorter."
+  (let* ((full (namestring file))
+         (here (ignore-errors (namestring (truename *default-pathname-defaults*)))))
+    (if (and here (> (length full) (length here))
+             (string= here full :end2 (length here)))
+        (subseq full (length here))
+        full)))

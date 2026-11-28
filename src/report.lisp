@@ -1,0 +1,180 @@
+;;;; report.lisp --- Reporters run *during* a run and must work incrementally.
+;;;; Exporters (export.lisp) consume a finished tree.  That is why they are
+;;;; separate protocols.
+
+(in-package #:meridian)
+
+(defvar *reporter* nil
+  "How to report: :DOTS, :VERBOSE, :QUIET, a reporter class name, a REPORTER
+instance, or NIL for the default.  This is a *designator*, not the live
+reporter -- RUN instantiates it afresh each time, so a nested run gets its own
+reporter bound to its own stream instead of hijacking the outer one.")
+
+(defvar *current-reporter* nil
+  "The REPORTER instance for the run in progress.  Internal.")
+
+(defvar *report-lock-function* nil
+  "Set by the MERIDIAN/PARALLEL system to a function of one thunk that calls
+it while holding a lock.  Every reporter callback goes through
+CALL-SERIALIZED, so parallel progress output does not interleave.")
+
+(defun call-serialized (thunk)
+  (if *report-lock-function*
+      (funcall *report-lock-function* thunk)
+      (funcall thunk)))
+
+(defun print-value-table (values stream)
+  (when values
+    (let* ((labels (mapcar (lambda (entry) (prin1-to-string (car entry))) values))
+           (width (reduce #'max labels :key #'length :initial-value 0)))
+      (loop for label in labels
+            for (nil . value) in values
+            do (format stream "  ~va => ~s~%" width label value)))))
+
+(defun status-character (status)
+  (ecase status
+    (:passed #\.) (:failed #\F) (:errored #\E) (:skipped #\s)
+    (:expected-failure #\x) (:unexpected-pass #\U) (:timed-out #\T)))
+
+(defun suite-package (name)
+  "The package a suite's forms should be printed in, so symbols read back
+the way they were written rather than fully qualified."
+  (or (and name (find-package name)) *package*))
+
+(defun qualified-name (test-result)
+  (format nil "~a::~a" (result-suite-name test-result) (result-name test-result)))
+
+;;; ------------------------------------------------------------------
+
+(defclass reporter ()
+  ((stream :initarg :stream :initform nil :accessor reporter-stream))
+  (:documentation "Base reporter.  Its stream is captured before any test
+output capture is installed, so it always reaches the real terminal."))
+
+(defgeneric begin-run   (reporter run))
+(defgeneric end-run     (reporter run))
+(defgeneric begin-suite (reporter suite))
+(defgeneric end-suite   (reporter suite))
+(defgeneric begin-test  (reporter test))
+(defgeneric end-test    (reporter test-result))
+(defgeneric report-check (reporter assertion))
+
+(defmethod begin-run    ((r reporter) run) (declare (ignore run)))
+(defmethod end-run      ((r reporter) run) (declare (ignore run)))
+(defmethod begin-suite  ((r reporter) s)   (declare (ignore s)))
+(defmethod end-suite    ((r reporter) s)   (declare (ignore s)))
+(defmethod begin-test   ((r reporter) t_)  (declare (ignore t_)))
+(defmethod end-test     ((r reporter) t_)  (declare (ignore t_)))
+(defmethod report-check ((r reporter) a)   (declare (ignore a)))
+
+;;; ------------------------------------------------------------------
+;;; Shared tail: the detail blocks and the summary line.
+
+(defun print-captured (test-result stream)
+  (when (show-capture-p (result-status test-result))
+    (let ((name (qualified-name test-result)))
+      (when (result-captured-output test-result)
+        (format stream "~&---- ~a stdout ----~%~a~&~%" name
+                (result-captured-output test-result)))
+      (when (result-captured-error test-result)
+        (format stream "~&---- ~a stderr ----~%~a~&~%" name
+                (result-captured-error test-result))))))
+
+(defun print-failure-detail (test-result stream)
+  (format stream "~&---- ~a ----~%" (qualified-name test-result))
+  (let ((*package* (suite-package (result-suite-name test-result))))
+   (case (result-status test-result)
+    ((:errored :timed-out)
+     (let ((condition (result-condition test-result)))
+       (format stream "unhandled ~a~@[ at ~a~]:~2%    ~a~%"
+               (type-of condition)
+               (location-string (result-location test-result))
+               condition)))
+    (t
+     (dolist (assertion (result-assertions test-result))
+       (when (eq (result-status assertion) :failed)
+         (format stream "~@[~a~2%~]assertion failed~@[ at ~a~]:~2%    ~s~%"
+                 (result-description assertion)
+                 (location-string (result-location assertion))
+                 (result-form assertion))
+         (print-value-table (result-values assertion) stream)
+         (terpri stream))))))
+  (terpri stream))
+
+(defun print-report (run stream)
+  "Print the failure detail blocks and the summary lines for RUN.
+Exported because it is what a custom reporter's END-RUN usually wants."
+  (dolist (test-result (all-test-results run))
+    (print-captured test-result stream)
+    (when (bad-status-p (result-status test-result))
+      (print-failure-detail test-result stream)))
+  (let* ((tests (all-test-results run))
+         (failed (count-of run :failed))
+         (errored (count-of run :errored))
+         (skipped (count-of run :skipped)))
+    (format stream "~&test result: ~a. ~d passed; ~d failed; ~d errored; ~
+                    ~d skipped~@[; ~d timed out~]~@[; ~d expected failure~:p~]; ~
+                    finished in ~,3fs~%"
+            (if (passed-p run) "ok" "FAILED")
+            (count-of run :passed) failed errored skipped
+            (plusp-or-nil (count-of run :timed-out))
+            (plusp-or-nil (count-of run :expected-failure))
+            (result-duration run))
+    (format stream "~&~d check~:p in ~d test~:p~@[ · rerun this ordering with :seed ~d~]~%"
+            (reduce #'+ tests :key (lambda (r) (length (result-assertions r)))
+                              :initial-value 0)
+            (length tests)
+            (and (result-seed run) (not (passed-p run)) (result-seed run)))))
+
+;;; ------------------------------------------------------------------
+;;; DOTS -- the default.  One line per suite, one character per test.
+
+(defclass dots-reporter (reporter) ())
+
+(defmethod begin-run ((r dots-reporter) run)
+  (format (reporter-stream r) "~&running ~d test~:p in ~d suite~:p~@[ (seed ~d)~]~2%"
+          (result-planned run) (length (result-suites run)) (result-seed run)))
+
+(defmethod begin-suite ((r dots-reporter) suite)
+  (format (reporter-stream r) "~&~a " (result-name suite))
+  (finish-output (reporter-stream r)))
+
+(defmethod end-suite ((r dots-reporter) suite)
+  (declare (ignore suite))
+  (terpri (reporter-stream r)))
+
+(defmethod end-test ((r dots-reporter) test-result)
+  (write-char (status-character (result-status test-result)) (reporter-stream r))
+  (finish-output (reporter-stream r)))
+
+(defmethod end-run ((r dots-reporter) run)
+  (terpri (reporter-stream r))
+  (print-report run (reporter-stream r)))
+
+;;; ------------------------------------------------------------------
+;;; VERBOSE -- one line per test, with timings.
+
+(defclass verbose-reporter (reporter) ())
+
+(defmethod begin-run ((r verbose-reporter) run)
+  (format (reporter-stream r) "~&running ~d test~:p~@[ (seed ~d)~]~2%"
+          (result-planned run) (result-seed run)))
+
+(defmethod end-test ((r verbose-reporter) test-result)
+  (format (reporter-stream r) "~&test ~a ... ~a (~,3fs)~%"
+          (qualified-name test-result)
+          (string-downcase (symbol-name (result-status test-result)))
+          (result-duration test-result))
+  (finish-output (reporter-stream r)))
+
+(defmethod end-run ((r verbose-reporter) run)
+  (terpri (reporter-stream r))
+  (print-report run (reporter-stream r)))
+
+;;; ------------------------------------------------------------------
+;;; QUIET -- nothing until the end.
+
+(defclass quiet-reporter (reporter) ())
+
+(defmethod end-run ((r quiet-reporter) run)
+  (print-report run (reporter-stream r)))

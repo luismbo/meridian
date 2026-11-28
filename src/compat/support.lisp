@@ -1,0 +1,145 @@
+;;;; compat/support.lisp --- Runtime shared by the stefil-shaped layers.
+;;;;
+;;;; Stefil, fiasco and 5am all have an *explicit* suite hierarchy, where
+;;;; meridian's own is package-as-suite.  They are reconciled here by naming
+;;;; an explicit suite with the slash-separated path to its root, which
+;;;; MERIDIAN::SUITE-MATCH-P already treats as a hierarchy -- so no second
+;;;; hierarchy mechanism enters the core.
+
+(defpackage #:meridian-compat
+  (:use #:cl)
+  (:export #:lambda-list-runnable-p #:parse-name-with-args
+           #:register-suite #:suite-path-of #:expand-define-test-package
+           #:expand-deftest
+           #:*last-result* #:note-result #:statistics #:describe-failures
+           #:failed-test-names #:run-designator))
+
+(in-package #:meridian-compat)
+
+(defun lambda-list-runnable-p (lambda-list)
+  "True when LAMBDA-LIST can be called with no arguments.  A test with
+required parameters is callable by hand but cannot be run by the runner, so
+it is defined as a function and left unregistered."
+  (null (loop for item in lambda-list
+              until (member item '(&optional &rest &key &aux &allow-other-keys))
+              collect item)))
+
+(defun parse-name-with-args (spec)
+  "SPEC is NAME or (NAME . options-plist).  Returns (values name plist)."
+  (if (consp spec)
+      (values (first spec) (rest spec))
+      (values spec '())))
+
+;;; ------------------------------------------------------------------
+;;; Explicit suites, as slash-separated names.
+
+(defvar *suite-paths* (make-hash-table :test 'eq)
+  "Suite name symbol -> its full slash-separated path, or NIL for the root.")
+
+(defun suite-path-of (name)
+  (cond ((null name) nil)
+        ((stringp name) name)
+        ((packagep name) (package-name name))
+        ;; Every one of these frameworks spells its hierarchy root
+        ;; ROOT-SUITE, and the root contributes no path component.
+        ((string-equal (string name) "ROOT-SUITE") nil)
+        (t (multiple-value-bind (path presentp) (gethash name *suite-paths*)
+             (if presentp path (string-upcase (string name)))))))
+
+(defun register-suite (name parent)
+  (let ((parent-path (suite-path-of parent)))
+    (setf (gethash name *suite-paths*)
+          (if parent-path
+              (concatenate 'string parent-path "/" (string-upcase (string name)))
+              (string-upcase (string name))))))
+
+;;; ------------------------------------------------------------------
+;;; Expansions.
+
+(defun expand-deftest (name-spec args body framework)
+  "The stefil/fiasco DEFTEST: a test is also an ordinary function."
+  (declare (ignore framework))
+  (multiple-value-bind (name options) (parse-name-with-args name-spec)
+    (let ((suite (getf options :in))
+          (runnable (lambda-list-runnable-p args)))
+      `(progn
+         ,(if runnable
+              ;; Calling the function outside a run starts one, which is how
+              ;; stefil behaves at the REPL.
+              `(defun ,name ,args
+                 (if (meridian:current-test-result)
+                     (progn ,@body)
+                     (meridian:run (list ',name))))
+              `(defun ,name ,args ,@body))
+         ,@(when runnable
+             `((meridian:register-test
+                ',name
+                :function (lambda () (,name))
+                :suite (or ,(when suite `(suite-path-of ',suite)) meridian:*suite*)
+                :location (meridian:here))))
+         ',name))))
+
+(defun expand-define-test-package (name-spec package-options framework)
+  "DEFINE-TEST-PACKAGE: a package that uses CL and the framework.  Since a
+suite *is* a package in meridian, nothing else is needed."
+  (let* ((name (parse-name-with-args name-spec))
+         (options (copy-list package-options))
+         (use (find :use options :key (lambda (option) (and (consp option) (first option))))))
+    (if use
+        (setf options (substitute (list* :use '#:common-lisp framework (rest use))
+                                  use options))
+        (setf options (cons (list :use '#:common-lisp framework) options)))
+    `(progn
+       (defpackage ,name ,@options)
+       ',name)))
+
+;;; ------------------------------------------------------------------
+;;; Result bookkeeping, for *LAST-TEST-RESULT* and friends.
+
+(defvar *last-result* nil)
+
+(defun note-result (run)
+  (setf *last-result* run)
+  run)
+
+(defun failed-test-names (&optional (run *last-result*))
+  (when run
+    (loop for result in (meridian:all-test-results run)
+          unless (meridian:passed-p result)
+            collect (meridian:result-name result))))
+
+(defun statistics (&optional (run *last-result*))
+  (if (null run)
+      '()
+      (let ((tests (meridian:all-test-results run)))
+        (list :test-count (length tests)
+              :passed-count (meridian:count-of run :passed)
+              :failure-count (+ (meridian:count-of run :failed)
+                                (meridian:count-of run :errored))
+              :assertion-count
+              (reduce #'+ tests
+                      :key (lambda (result) (length (meridian:result-assertions result)))
+                      :initial-value 0)
+              :expected-failure-count (meridian:count-of run :expected-failure)
+              :skip-count (meridian:count-of run :skipped)
+              :duration (meridian:result-duration run)))))
+
+(defun describe-failures (&optional (run *last-result*) (stream *standard-output*))
+  (cond ((null run) (format stream "~&No test run to describe.~%"))
+        ((meridian:passed-p run) (format stream "~&Nothing failed.~%"))
+        (t (dolist (result (meridian:all-test-results run))
+             (unless (meridian:passed-p result)
+               (meridian:print-failure-detail result stream)))))
+  (values))
+
+(defun run-designator (designator)
+  "Accept a package, a suite symbol, a test name, a list, or NIL."
+  (typecase designator
+    (null nil)
+    (package (package-name designator))
+    (string designator)
+    (cons designator)
+    (symbol (if (meridian:find-test designator)
+                designator
+                (suite-path-of designator)))
+    (t designator)))

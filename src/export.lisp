@@ -1,0 +1,270 @@
+;;;; export.lisp --- Exporters are pure functions of a finished result tree.
+;;;; Adding a format requires no change to the runner or the reporters.
+
+(in-package #:meridian)
+
+(defgeneric write-results (run format stream)
+  (:documentation "Write RUN to STREAM in FORMAT."))
+
+(defun export-results (run format &key to)
+  "Write RUN in FORMAT, to the file TO or to *STANDARD-OUTPUT*."
+  (if to
+      (with-open-file (stream to :direction :output :if-exists :supersede
+                                 :if-does-not-exist :create
+                                 :external-format :utf-8)
+        (write-results run format stream)
+        (truename to))
+      (write-results run format *standard-output*)))
+
+;;; ------------------------------------------------------------------
+;;; Shared helpers.
+
+(defun xml-char-ok-p (code)
+  "True for characters XML 1.0 actually permits."
+  (or (= code 9) (= code 10) (= code 13)
+      (<= #x20 code #xD7FF)
+      (<= #xE000 code #xFFFD)
+      (<= #x10000 code #x10FFFF)))
+
+(defun xml-escape (object)
+  "Escape OBJECT for XML, dropping characters no XML 1.0 parser will accept.
+Lisp output is full of control characters; emitting them produces a file CI
+silently rejects."
+  (let ((string (princ-to-string (or object ""))))
+    (with-output-to-string (out)
+      (loop for character across string
+            for code = (char-code character)
+            do (cond ((not (xml-char-ok-p code)))     ; drop it
+                     ((char= character #\&) (write-string "&amp;" out))
+                     ((char= character #\<) (write-string "&lt;" out))
+                     ((char= character #\>) (write-string "&gt;" out))
+                     ((char= character #\") (write-string "&quot;" out))
+                     ((char= character #\') (write-string "&apos;" out))
+                     (t (write-char character out)))))))
+
+(defun iso-8601 (universal-time)
+  (if (null universal-time)
+      ""
+      (multiple-value-bind (second minute hour day month year)
+          (decode-universal-time universal-time 0)
+        (format nil "~4,'0d-~2,'0d-~2,'0dT~2,'0d:~2,'0d:~2,'0dZ"
+                year month day hour minute second))))
+
+(defun failure-summary (assertion)
+  "One line naming what went wrong, for formats with a message attribute."
+  (format nil "~@[~a: ~]~s was false~@[ at ~a~]"
+          (result-description assertion)
+          (result-form assertion)
+          (location-string (result-location assertion))))
+
+(defun failure-detail (test-result)
+  "The multi-line body: the form, where it was, and the values."
+  (with-output-to-string (out)
+   (let ((*package* (suite-package (result-suite-name test-result))))
+    (case (result-status test-result)
+      ((:errored :timed-out)
+       (format out "unhandled ~a~@[ at ~a~]:~%~a~%"
+               (type-of (result-condition test-result))
+               (location-string (result-location test-result))
+               (result-condition test-result)))
+      (t
+       (dolist (assertion (result-assertions test-result))
+         (when (eq (result-status assertion) :failed)
+           (format out "~@[~a~%~]assertion failed~@[ at ~a~]:~%    ~s~%"
+                   (result-description assertion)
+                   (location-string (result-location assertion))
+                   (result-form assertion))
+           (print-value-table (result-values assertion) out))))))))
+
+(defun failed-assertions (test-result)
+  (remove-if-not (lambda (a) (eq (result-status a) :failed))
+                 (result-assertions test-result)))
+
+;;; ------------------------------------------------------------------
+;;; JUnit XML (Surefire dialect).  CLASSNAME is the suite, because that is
+;;; what every CI interface groups by.
+
+(defmethod write-results (run (format (eql :junit)) stream)
+  (let ((tests (all-test-results run)))
+    (format stream "<?xml version=\"1.0\" encoding=\"UTF-8\"?>~%")
+    (format stream "<testsuites name=\"meridian\" tests=\"~d\" failures=\"~d\" ~
+                    errors=\"~d\" skipped=\"~d\" time=\"~,3f\">~%"
+            (length tests) (count-of run :failed) (count-of run :errored)
+            (count-of run :skipped) (result-duration run))
+    (dolist (suite (result-suites run))
+      (write-junit-suite suite stream))
+    (format stream "</testsuites>~%")))
+
+(defun write-junit-suite (suite stream)
+  (let ((tests (result-tests suite)))
+    (format stream "  <testsuite name=\"~a\" tests=\"~d\" failures=\"~d\" ~
+                    errors=\"~d\" skipped=\"~d\" time=\"~,3f\" timestamp=\"~a\">~%"
+            (xml-escape (result-name suite))
+            (length tests)
+            (count :failed tests :key #'result-status)
+            (count :errored tests :key #'result-status)
+            (count :skipped tests :key #'result-status)
+            (result-duration suite)
+            (iso-8601 (result-start-time suite)))
+    (dolist (test tests)
+      (write-junit-case test stream))
+    (format stream "  </testsuite>~%")))
+
+(defun write-junit-case (test stream)
+  (let ((*package* (suite-package (result-suite-name test))))
+   (format stream "    <testcase classname=\"~a\" name=\"~a\" time=\"~,3f\""
+          (xml-escape (result-suite-name test))
+          (xml-escape (result-name test))
+          (result-duration test))
+  (let ((status (result-status test))
+        (body (failure-detail test)))
+    (case status
+      (:passed (format stream "/>~%"))
+      (t
+       (format stream ">~%")
+       (case status
+         (:failed
+          (format stream "      <failure message=\"~a\" type=\"assertion-failed\">~a</failure>~%"
+                  (xml-escape (failure-summary (first (failed-assertions test))))
+                  (xml-escape body)))
+         ((:errored :timed-out)
+          (format stream "      <error message=\"~a\" type=\"~a\">~a</error>~%"
+                  (xml-escape (princ-to-string (result-condition test)))
+                  (xml-escape (type-of (result-condition test)))
+                  (xml-escape body)))
+         (:skipped
+          (format stream "      <skipped message=\"~a\"/>~%"
+                  (xml-escape (let ((c (result-condition test)))
+                                (if c (skip-reason c) "")))))
+         (:expected-failure
+          (format stream "      <skipped message=\"expected failure\"/>~%"))
+         (t (format stream "      <failure message=\"~a\"/>~%"
+                    (xml-escape (string-downcase (symbol-name status))))))
+       (when (result-captured-output test)
+         (format stream "      <system-out>~a</system-out>~%"
+                 (xml-escape (result-captured-output test))))
+       (when (result-captured-error test)
+         (format stream "      <system-err>~a</system-err>~%"
+                 (xml-escape (result-captured-error test))))
+       (format stream "    </testcase>~%"))))))
+
+;;; ------------------------------------------------------------------
+;;; TAP 14.
+
+(defmethod write-results (run (format (eql :tap)) stream)
+  (let ((tests (all-test-results run)))
+    (format stream "TAP version 14~%1..~d~%" (length tests))
+    (loop for test in tests
+          for number from 1
+          do (format stream "~a ~d - ~a::~a~@[ # SKIP ~a~]~%"
+                     (if (bad-status-p (result-status test)) "not ok" "ok")
+                     number
+                     (result-suite-name test) (result-name test)
+                     (and (eq (result-status test) :skipped)
+                          (let ((c (result-condition test)))
+                            (if c (skip-reason c) "skipped"))))
+             (when (bad-status-p (result-status test))
+               (format stream "  ---~%  severity: fail~%")
+               (let* ((assertion (first (failed-assertions test)))
+                      (location (if assertion
+                                    (result-location assertion)
+                                    (result-location test))))
+                 (format stream "  at: ~a~%"
+                         (or (location-string location) "unknown")))
+               (format stream "  detail: |~%")
+               (dolist (line (split-lines (failure-detail test)))
+                 (format stream "    ~a~%" line))
+               (format stream "  ...~%")))
+    (format stream "# ~a: ~d passed, ~d failed, ~d errored, ~d skipped~%"
+            (if (passed-p run) "pass" "fail")
+            (count-of run :passed) (count-of run :failed)
+            (count-of run :errored) (count-of run :skipped))))
+
+(defun split-lines (string)
+  (let ((lines '()) (start 0))
+    (loop for position = (position #\Newline string :start start)
+          do (push (subseq string start (or position (length string))) lines)
+             (if position (setf start (1+ position)) (return)))
+    (nreverse lines)))
+
+;;; ------------------------------------------------------------------
+;;; GitHub Actions annotations -- puts failures on the PR diff itself.
+
+(defmethod write-results (run (format (eql :github)) stream)
+  (dolist (test (all-test-results run))
+    (when (bad-status-p (result-status test))
+      (let* ((assertion (first (failed-assertions test)))
+             (location (resolve-location (if assertion
+                                             (result-location assertion)
+                                             (result-location test)))))
+        (format stream "::error~@[ file=~a~]~@[,line=~d~]~@[,col=~d~],title=~a::~a~%"
+                (and location (location-file location)
+                     (shorten-path (location-file location)))
+                (and location (location-line location))
+                (and location (location-column location))
+                (annotation-title test)
+                (percent-encode-newlines (failure-detail test)))))))
+
+(defun annotation-title (test)
+  "GitHub parses ::error <props>::<message>, and properties are
+comma-separated -- so a title may contain neither a colon pair nor a comma."
+  (substitute #\Space #\,
+              (format nil "meridian ~a.~a"
+                      (substitute #\. #\: (princ-to-string (result-suite-name test)))
+                      (substitute #\. #\: (princ-to-string (result-name test))))))
+
+(defun percent-encode-newlines (string)
+  "GitHub's annotation syntax is line-oriented; newlines must be escaped."
+  (with-output-to-string (out)
+    (loop for character across string
+          do (case character
+               (#\Newline (write-string "%0A" out))
+               (#\Return (write-string "%0D" out))
+               (t (write-char character out))))))
+
+;;; ------------------------------------------------------------------
+;;; S-expressions -- the tree, readably, for your own tooling.
+
+(defmethod write-results (run (format (eql :sexp)) stream)
+  (let ((*print-readably* nil)
+        (*print-circle* t)
+        (*print-pretty* t))
+    (prin1 (result-sexp run) stream)
+    (terpri stream)))
+
+(defgeneric result-sexp (result))
+
+(defmethod result-sexp ((run run-result))
+  (list :run :status (result-status run)
+             :seed (result-seed run)
+             :duration (result-duration run)
+             :started (iso-8601 (result-start-time run))
+             :suites (mapcar #'result-sexp (result-suites run))))
+
+(defmethod result-sexp ((suite suite-result))
+  (list :suite :name (result-name suite)
+               :status (result-status suite)
+               :duration (result-duration suite)
+               :tests (mapcar #'result-sexp (result-tests suite))))
+
+(defmethod result-sexp ((test test-result))
+  (list* :test :name (result-name test)
+               :status (result-status test)
+               :duration (result-duration test)
+               (append
+                (when (result-captured-output test)
+                  (list :stdout (result-captured-output test)))
+                (when (result-captured-error test)
+                  (list :stderr (result-captured-error test)))
+                (when (result-condition test)
+                  (list :condition (princ-to-string (result-condition test))))
+                (list :checks (mapcar #'result-sexp (result-assertions test))))))
+
+(defmethod result-sexp ((assertion assertion-result))
+  (let ((location (resolve-location (result-location assertion))))
+    (list :check :status (result-status assertion)
+                 :form (result-form assertion)
+                 :file (and location (location-file location))
+                 :line (and location (location-line location))
+                 :column (and location (location-column location))
+                 :values (result-values assertion))))

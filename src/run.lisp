@@ -1,0 +1,272 @@
+;;;; run.lisp --- The runner.
+
+(in-package #:meridian)
+
+(defvar *shuffle* t
+  "Shuffle test order, so unintentional dependencies between tests
+show up as failures instead of hiding.  Tests are shuffled within each suite
+and the suite order is shuffled too, which keeps per-suite output legible.")
+
+(defvar *seed* nil
+  "Fix the shuffle seed.  NIL picks a fresh one and prints it.")
+
+(defvar *jobs* 1
+  "How many tests to run at once within a suite.  Above 1 requires the
+MERIDIAN/PARALLEL system to be loaded; without it the run stays sequential.")
+
+(defvar *parallel-map* nil
+  "Set by the MERIDIAN/PARALLEL system to a function of (jobs function list)
+that applies FUNCTION to each element, at most JOBS at a time, returning the
+results in order.")
+
+(defvar *last-run* nil
+  "The RUN-RESULT of the most recent run in this image.")
+
+(defvar *state-file* #p".meridian-state"
+  "Where RUN records the last run's seed and failing tests, so (RUN :FAILED)
+works in a fresh image.  Relative to *DEFAULT-PATHNAME-DEFAULTS*; NIL
+disables it.")
+
+(defun failed-names (run)
+  (loop for result in (all-test-results run)
+        unless (passed-p result)
+          collect (result-name result)))
+
+;;; The state file is printed with *PACKAGE* bound to COMMON-LISP so every
+;;; test name comes out package-qualified and reads back in any package.
+
+(defun save-state (run)
+  (when *state-file*
+    (ignore-errors
+     (with-open-file (stream *state-file* :direction :output
+                                          :if-exists :supersede
+                                          :if-does-not-exist :create)
+       (let ((*package* (find-package '#:common-lisp))
+             (*print-readably* nil)
+             (*print-pretty* nil))
+         (prin1 (list :seed (result-seed run) :failed (failed-names run)) stream)
+         (terpri stream)))))
+  run)
+
+(defun load-state ()
+  "The saved state plist, or NIL when there is none or it is unreadable."
+  (when *state-file*
+    (ignore-errors
+     (with-open-file (stream *state-file* :if-does-not-exist nil)
+       (when stream
+         (let ((*package* (find-package '#:common-lisp))
+               (*read-eval* nil))
+           (read stream nil nil)))))))
+
+(defun previously-failed-names ()
+  "Names that failed in this image's last run, or failing that, in the
+state file."
+  (or (and *last-run* (failed-names *last-run*))
+      (getf (load-state) :failed)))
+
+;;; A tiny xorshift64 generator rather than *RANDOM-STATE*, because a plain
+;;; integer seed can be printed in a CI log and replayed on another
+;;; implementation.  CL offers no portable way to seed *RANDOM-STATE*.
+
+(defun make-prng (seed)
+  (let ((state (let ((s (logand seed #xFFFFFFFFFFFFFFFF)))
+                 (if (zerop s) 88172645463325252 s))))
+    (lambda (limit)
+      (setf state (logand (logxor state (ash state 13)) #xFFFFFFFFFFFFFFFF))
+      (setf state (logxor state (ash state -7)))
+      (setf state (logand (logxor state (ash state 17)) #xFFFFFFFFFFFFFFFF))
+      (mod state limit))))
+
+(defun fresh-seed ()
+  (random (expt 2 48) (make-random-state t)))
+
+;;; Adapted from Alexandria's SHUFFLE (public domain), drawing from the seeded
+;;; generator above and leaving its argument alone.
+
+(defun shuffle (list random)
+  "A fresh list of LIST's elements, permuted by RANDOM, a function of (limit)."
+  (let* ((vector (coerce list 'simple-vector))
+         (end (length vector)))
+    (loop for i from 0 below end
+          do (rotatef (aref vector i)
+                      (aref vector (+ i (funcall random (- end i))))))
+    (coerce vector 'list)))
+
+;;; ------------------------------------------------------------------
+
+(defun make-reporter (designator stream)
+  (etypecase designator
+    (null (make-instance 'dots-reporter :stream stream))
+    (keyword (make-instance (ecase designator
+                              (:dots 'dots-reporter)
+                              (:verbose 'verbose-reporter)
+                              (:quiet 'quiet-reporter))
+                            :stream stream))
+    (symbol (make-instance designator :stream stream))
+    (reporter (unless (reporter-stream designator)
+                (setf (reporter-stream designator) stream))
+              designator)))
+
+(defun group-by-suite (tests)
+  "((suite-name test ...) ...) in first-definition order."
+  (let ((groups '()))
+    (dolist (test tests)
+      (let ((entry (assoc (test-suite-name test) groups :test #'string=)))
+        (if entry
+            (push test (cdr entry))
+            (push (list (test-suite-name test) test) groups))))
+    (loop for (name . tests) in (nreverse groups)
+          collect (cons name (nreverse tests)))))
+
+(defvar *running-tests* '()
+  "Names of the tests on the stack, so a nested run cannot re-enter one.")
+
+(defun run-test (test)
+  "Run TEST and return its TEST-RESULT.  Touches no shared state, so a
+parallel runner can call it from several threads at once."
+  (let* ((result (make-instance 'test-result
+                                :name (test-name test)
+                                :suite-name (test-suite-name test)
+                                :location (test-location test)
+                                :start-time (get-universal-time)))
+         (capture (make-capture))
+         ;; Suite fixtures wrap the test's own, which DEFTEST already put
+         ;; inside TEST-FUNCTION so a direct call gets them too.
+         (fixtures (fixtures-for-suite (test-suite-name test)))
+         (start (now)))
+    (call-serialized (lambda () (begin-test *current-reporter* test)))
+    (when (member (test-name test) *running-tests*)
+      ;; (RUN) or (RUN :ALL) from inside a test selects that test again.
+      ;; Without this it recurses until the stack or the clock runs out,
+      ;; with nothing printed to say why.
+      (setf (result-status result) :errored
+            (result-condition result)
+            (make-condition 'simple-error
+                            :format-control
+                            "~s is already running: a nested run selected the ~
+                             test it is inside, which would recurse forever."
+                            :format-arguments (list (test-name test))))
+      (call-serialized (lambda () (end-test *current-reporter* result)))
+      (return-from run-test result))
+    (let ((*current-test-result* result)
+          (*running-tests* (cons (test-name test) *running-tests*)))
+      (catch 'abort-test
+        (block test
+          (handler-bind ((test-skip
+                           (lambda (condition)
+                             (setf (result-status result) :skipped
+                                   (result-condition result) condition)
+                             (return-from test)))
+                         (test-timed-out
+                           (lambda (condition)
+                             (setf (result-status result) :timed-out
+                                   (result-condition result) condition)
+                             (return-from test)))
+                         (serious-condition
+                           (lambda (condition)
+                             (setf (result-status result) :errored
+                                   (result-condition result) condition)
+                             (return-from test))))
+            (call-with-capture
+             capture
+             (lambda ()
+               (call-with-timeout
+                (test-timeout test)
+                (lambda ()
+                  (call-with-fixtures fixtures (test-function test))))))))))
+    (finish-capture capture)
+    (setf (result-duration result) (- (now) start)
+          (result-captured-output result) (capture-out-text capture)
+          (result-captured-error result) (capture-err-text capture)
+          (result-assertions result) (nreverse (result-assertions result)))
+    (call-serialized (lambda () (end-test *current-reporter* result)))
+    result))
+
+(defun run-suite (suite-result tests jobs)
+  (call-serialized (lambda () (begin-suite *current-reporter* suite-result)))
+  (setf (result-start-time suite-result) (get-universal-time))
+  (let ((start (now)))
+    (setf (result-tests suite-result)
+          (if (and (> jobs 1) *parallel-map* (rest tests))
+              (funcall *parallel-map* jobs #'run-test tests)
+              (mapcar #'run-test tests))
+          (result-duration suite-result) (- (now) start)
+          (result-status suite-result)
+          (roll-up-status (mapcar #'result-status (result-tests suite-result)))))
+  (call-serialized (lambda () (end-suite *current-reporter* suite-result)))
+  suite-result)
+
+(defun run (&rest arguments)
+  "Run tests and return a RUN-RESULT.
+
+    (run)                        everything
+    (run 'my-lib/test)           a suite, and its MY-LIB/TEST/... children
+    (run 'parse-nested)          one test
+    (run '(a b c))               those tests
+    (run :failed)                whatever failed last, this image or not
+    (run 'my-lib/test :exclude-tags '(:slow) :reporter :verbose)
+
+Keywords: :TAGS :EXCLUDE-TAGS :SEED :SHUFFLE :REPORTER :CAPTURE :ON-FAILURE
+:JOBS.  A keyword in first position is read as an option unless it is :FAILED
+or :ALL, so name a suite with a string or a package if its name would
+collide.
+
+The result is data -- pass it to EXPORT-RESULTS for JUnit XML, TAP, or
+anything else."
+  (let ((designator nil))
+    (when (and arguments
+               (or (not (keywordp (first arguments)))
+                   (member (first arguments) '(:failed :all))))
+      (setf designator (pop arguments)))
+    (apply #'%run designator arguments)))
+
+(defun %run (designator
+             &key tags exclude-tags
+                  (seed nil) (shuffle *shuffle*)
+                  (reporter *reporter*) (capture *capture*)
+                  (on-failure *on-failure*) (jobs *jobs*))
+  (let* ((tests (select-tests designator :tags tags :exclude-tags exclude-tags))
+         (seed (or seed *seed* (fresh-seed)))
+         (random (make-prng seed))
+         ;; Grabbed before any capture binding is installed, so the reporter
+         ;; always writes to the real stream.
+         (stream *standard-output*)
+         (*current-reporter* (make-reporter reporter stream))
+         (*capture* capture)
+         ;; A debugger entry from a worker thread is unusable, so a parallel
+         ;; run always carries on instead.
+         (*on-failure* (if (and (> jobs 1) *parallel-map*) :continue on-failure))
+         (run (make-instance 'run-result
+                             :name "meridian"
+                             :seed (and shuffle seed)
+                             :start-time (get-universal-time)))
+         (groups (group-by-suite tests)))
+    (setf (result-planned run) (length tests))
+    (when shuffle
+      (setf groups (shuffle groups random))
+      (setf groups (loop for (name . suite-tests) in groups
+                         collect (cons name (shuffle suite-tests random)))))
+    (setf (result-suites run)
+          (loop for (name . nil) in groups
+                collect (make-instance 'suite-result :name name)))
+    (begin-run *current-reporter* run)
+    (let ((start (now)))
+      (loop for (nil . suite-tests) in groups
+            for suite-result in (result-suites run)
+            do (run-suite suite-result suite-tests jobs))
+      (setf (result-duration run) (- (now) start)))
+    (setf (result-status run)
+          (roll-up-status (mapcar #'result-status (all-test-results run))))
+    (end-run *current-reporter* run)
+    (setf *last-run* run)
+    (save-state run)
+    run))
+
+(defun run-or-error (&rest arguments)
+  "Run, then signal an error if anything failed.  This is the shape ASDF's
+TEST-OP wants: a non-local exit is how a build gets failed."
+  (let ((run (apply #'run arguments)))
+    (or (passed-p run)
+        (error "meridian: ~d of ~d test~:p did not pass."
+               (+ (count-of run :failed) (count-of run :errored))
+               (length (all-test-results run))))))

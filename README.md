@@ -1,0 +1,259 @@
+# meridian
+
+A testing framework for Common Lisp: failures name a file and a line,
+test output is captured and shown only when something goes wrong, and
+results are data before they are text — so JUnit XML, TAP and GitHub
+annotations are all consumers of one result graph.
+
+A meridian is a line, and naming the exact line is the point.
+
+## Synopsis
+
+```lisp
+(defpackage #:my-lib/test
+  (:use #:cl #:meridian))
+
+(in-package #:my-lib/test)
+
+(deftest parse-empty ()
+  (is (null (parse ""))))
+
+(deftest parse-nested (:tags (:slow))
+  (format t "warming rule cache...~%")
+  (let ((x (parse "(a (b c))")))
+    (is (= 2 (length x)))
+    (is (equal '(b c) (second x)))))
+```
+
+```
+MY-LIB/TEST> (run "my-lib/test")
+running 2 tests in 1 suite (seed 8419230576)
+
+MY-LIB/TEST .F
+
+---- MY-LIB/TEST::PARSE-NESTED stdout ----
+warming rule cache...
+
+---- MY-LIB/TEST::PARSE-NESTED ----
+assertion failed at tests/parser.lisp:16:5:
+
+    (EQUAL '(B C) (SECOND X))
+  '(B C)     => (B C)
+  (SECOND X) => (B . C)
+
+test result: FAILED. 1 passed; 1 failed; 0 errored; 0 skipped; finished in 0.001s
+3 checks in 2 tests · rerun this ordering with :seed 8419230576
+```
+
+`parse-empty` passed, so nothing it printed was shown. `parse-nested`
+failed, so its output was surfaced, the line it was written on is named,
+and each argument's value is reported.
+
+## What it does differently
+
+**Exact assertion lines.** On SBCL a failure resolves to the line and
+column of the `is` form itself, not the `deftest` around it. The
+mechanism is `(sb-c:source-location)` emitted *into* the macroexpansion —
+inside a macro's body it would capture the macro's own definition site —
+giving a subform-precise form number, which `sb-di:form-number-translations`
+walks back to the exact subform. Resolution is lazy: a passing run never
+reads a source file. Other implementations fall back to the file and the
+test's definition line.
+
+**Output captured per test.** `*standard-output*`, `*error-output*` and
+`*trace-output*` are bound per test and surfaced only on failure.
+`*debug-io*`, `*query-io*` and `*terminal-io*` are deliberately left
+alone, which is what keeps the interactive debugger usable while output
+is captured.
+
+**Results are an object graph.** `run-result` → `suite-result` →
+`test-result` → `assertion-result`, all CLOS and all subclassable.
+Reporters consume it incrementally while the run happens; exporters
+consume the finished tree.
+
+**A suite is a package.** A `deftest` in `MY-LIB/TEST` belongs to suite
+`MY-LIB/TEST`, with no `in-suite` bookkeeping. `MY-LIB/TEST/PARSER` is
+selected as its child, so the package-inferred-system naming convention
+doubles as the test hierarchy. Tags are orthogonal.
+
+**Tests are not functions by default.** `(deftest foo ...)` does not
+define `(defun foo ...)`, so a test cannot clash with the function it
+tests. Pass `:function t`, or bind `*define-test-functions*`, to opt in.
+
+**Reproducible ordering.** Tests are shuffled within each suite and the
+suite order is shuffled too. The seed is a plain integer from a built-in
+xorshift generator rather than a `*random-state*`, so it can be printed
+in a CI log and replayed anywhere: `(run "my-lib/test" :seed 8419230576)`.
+
+## Running
+
+```lisp
+(run)                                   ; everything
+(run "my-lib/test")                     ; a suite and its children
+(run 'parse-nested)                     ; one test
+(run '(parse-empty parse-nested))       ; several
+(run "my-lib/test" :exclude-tags '(:slow) :reporter :verbose)
+```
+
+| keyword | meaning |
+| --- | --- |
+| `:tags` / `:exclude-tags` | select by tag |
+| `:seed` | replay an ordering |
+| `:shuffle` | `nil` for definition order |
+| `:reporter` | `:dots` (default), `:verbose`, `:quiet`, or an instance |
+| `:capture` | `:on-failure` (default), `nil`, `t` |
+| `:on-failure` | `:debug`, `:continue`, `:abort-test`, `:default` |
+| `:jobs` | run this many tests at once (needs `meridian/parallel`) |
+
+`:on-failure :default` enters the debugger when interactive and carries on
+when not, so the same test suite suits both the REPL and CI.
+
+## Exporting
+
+```lisp
+(let ((run (run "my-lib/test")))
+  (export-results run :junit :to #p"results.xml")
+  (export-results run :github))         ; to *standard-output*
+```
+
+`:junit` (Surefire dialect, with `classname` set to the suite and
+`system-out`/`system-err` from the capture buffers), `:tap` (TAP 14),
+`:github` (Actions annotations, which put failures on the PR diff),
+`:sexp` (the tree, readable back with `read`).
+
+Adding a format is one `write-results` method on a finished tree; it
+needs no change to the runner or the reporters.
+
+## Fixtures
+
+A fixture is one thing: a function wrapped around the rest of the run. That
+covers setup, teardown and dynamic binding without three concepts, and it
+composes — so a fixture list can be concatenated, computed, or inherited.
+
+```lisp
+(define-fixture temp-db ()
+  (let ((*db* (make-temp-db)))
+    (unwind-protect (call-next) (drop-db *db*))))
+
+(define-fixture temp-dir (&key (prefix "meridian"))
+  (let ((*dir* (make-temp-directory prefix)))
+    (unwind-protect (call-next) (delete-directory *dir*))))
+
+(deftest round-trips (:fixtures (temp-db (temp-dir :prefix "round")))
+  (is (eql 42 (fetch *db* (store *db* 42)))))
+```
+
+The first spec is outermost; teardown unwinds in reverse. `unwind-protect`
+around `(call-next)` is what makes teardown survive a failing test.
+Arguments are evaluated when the test runs.
+
+A fixture passes values to its test by binding a special variable. That is
+the deliberate trade: 5am's macro-inlined fixtures can share *lexical*
+bindings but cannot compose a list built at run time, and composition is what
+the survey rates parachute and lisp-unit2 highest for.
+
+Suites take fixtures too, and children inherit them outermost-first:
+
+```lisp
+(setf (suite-fixtures "MY-LIB/TEST") '(temp-db))
+```
+
+`with-fixtures` applies them outside a test, and `fixtures-for-suite` shows
+what a given suite will get.
+
+## Timeouts, rerunning, parallelism
+
+```lisp
+(deftest talks-to-the-network (:timeout 10)
+  (is (fetch "http://localhost:8080")))
+```
+
+A test that overruns is `:timed-out`, which is a distinct status: it counts
+separately in the summary and exports as a JUnit `<error>`. Implemented with
+`sb-ext:with-timeout` on SBCL; other implementations warn once and ignore it.
+
+Every run records its seed and its failures in `*state-file*`
+(`.meridian-state` by default), so a failure in CI can be rerun locally from
+the log alone:
+
+```lisp
+(run :failed)       ; whatever failed last, this image or a previous one
+(run :all)          ; everything, explicitly
+```
+
+Loading `meridian/parallel` lets a suite's tests run at once:
+
+```lisp
+(run "my-lib/test" :jobs 4)
+(run "my-lib/test" :jobs (meridian-parallel:default-jobs))
+```
+
+Tests within a suite run concurrently while suites stay sequential, which
+keeps the per-suite progress line readable. Parallelism and per-test capture
+are the same feature twice — once each test's output has its own buffer,
+running them at once stops producing interleaved noise. A parallel run always
+carries on past failures rather than entering the debugger, since a debugger
+entry from a worker thread is unusable.
+
+The system installs itself into two documented hooks, `*parallel-map*` and
+`*report-lock-function*`, and changes nothing until `:jobs` exceeds 1. It
+currently needs SBCL's threads.
+
+## Compatibility layers
+
+Each is a separate system in its own package, built strictly on meridian's
+public API — a layer that needs an internal symbol is a bug report against
+that API, which is the point of having four of them.
+
+| system | package | notes |
+| --- | --- | --- |
+| `meridian/rt` | `regression-test` (`rt`, `rtest`) | `deftest` `do-test` `do-tests` `get-test` `rem-test` `rem-all-tests` `continue-testing` `pending-tests`. Comparison is RT's own `equalp-with-case`, not `equalp`. |
+| `meridian/fiasco` | `fiasco` | `define-test-package` `deftest` `is` `signals` `not-signals` `finishes` `skip-unless` `with-expected-failures` `run-package-tests` `run-failed-tests`. Fiasco's model is meridian's, so this layer is thin. |
+| `meridian/stefil` | `stefil` | Adds `in-suite` / `in-root-suite` / `defsuite` (an explicit, non-package hierarchy) and `defixture` / `with-fixture` / `with-fixtures`. |
+| `meridian/5am` | `fiveam` (`5am`) | `def-suite` `test` `def-test` `is-every` `def-fixture`, `run` `run!` `explain` `debug!` `!`, and property testing: `for-all` with `gen-integer` `gen-float` `gen-character` `gen-string` `gen-list` `gen-tree` `gen-buffer` `gen-one-element`. |
+
+An explicit suite hierarchy becomes a slash-separated suite name, so stefil's
+`(defsuite (inner :in outer))` yields suite `OUTER/INNER` and selecting
+`OUTER` picks up its children — the same matching the package hierarchy uses.
+
+Known gaps, by layer: no test dependencies (`:depends-on` is accepted and
+ignored), no deferred compilation (`*default-test-compilation-time*` likewise),
+and a test called from another test records its checks against the caller
+rather than producing a nested child result. `5am:run` returns a meridian
+`run-result` rather than a list of 5am result objects; `results-status`,
+`explain` and `!` all accept it. Stefil's `defsuite` body and
+`with-captured-lexical-environment` are not implemented.
+
+## Assertions
+
+`is`, `is-not`, `is-true`, `is-false`, `is-values`, `signals`,
+`not-signals`, `finishes`, `pass`, `fail`, `skip`.
+
+`is` instruments the asserted form: for `(f a b)` where `f` is a
+function, each argument is evaluated into a variable so a failure can
+report what it actually was. Macros and special operators are left alone.
+
+## Status
+
+Feature-complete against the original plan: core, source locations, output
+capture, exporters, all four compatibility layers, composable fixtures,
+timeouts, rerun-failed and parallel execution. `(asdf:test-system "meridian")`
+runs 86 tests over 174 checks on SBCL in about two seconds, with a clean
+compile and no dependencies in the core.
+
+Writing the compatibility layers added five things to the public API, which
+was the reason to write them: `*suite*` (explicit hierarchies),
+`register-test` (the low-level definition entry point),
+`with-expected-failures` and the `:expected-failure` status, and the reporter
+toolkit — `print-report`, `print-failure-detail`, `print-value-table` and
+friends — that any custom reporter needs.
+
+Known limits: exact lines are SBCL-only so far (CCL's source notes are
+unverified); `:timeout` and `:jobs` need SBCL; and output from threads a test
+spawns *itself* escapes capture, because dynamic bindings do not cross
+`make-thread` — the same reason the parallel runner has to hand each worker
+the run's context explicitly.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
