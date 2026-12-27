@@ -15,14 +15,16 @@
 
 (in-package #:meridian-parallel)
 
-#-sbcl
-(error "meridian/parallel currently needs SBCL's threads.~%~
-        Run sequentially, or add a backend for this implementation.")
+;;; This is bordeaux-threads' original API, not BORDEAUX-THREADS-2, on purpose.
+;;; BT2:MAKE-THREAD binds the WITH-STANDARD-IO-SYNTAX variables in every thread
+;;; (*PRINT-READABLY* true among them), so tests would behave differently under
+;;; :JOBS; and BT2:JOIN-THREAD signals ABNORMAL-EXIT if the thread so much as
+;;; signalled a warning.
 
-(defvar *report-lock* (sb-thread:make-mutex :name "meridian reporting"))
+(defvar *report-lock* (bordeaux-threads:make-recursive-lock "meridian reporting"))
 
 (defun call-with-report-lock (thunk)
-  (sb-thread:with-recursive-lock (*report-lock*)
+  (bordeaux-threads:with-recursive-lock-held (*report-lock*)
     (funcall thunk)))
 
 (defun default-jobs ()
@@ -49,7 +51,7 @@ the results in LIST's order."
          (count (length items))
          (results (make-array count :initial-element nil))
          (next 0)
-         (queue-lock (sb-thread:make-mutex :name "meridian work queue"))
+         (queue-lock (bordeaux-threads:make-lock "meridian work queue"))
          ;; Dynamic bindings do not cross MAKE-THREAD, so the run's context
          ;; has to be handed to each worker explicitly.  This is the same
          ;; limitation that stops a test's own threads being captured.
@@ -67,7 +69,7 @@ the results in LIST's order."
                    (*package* package)
                    (*default-pathname-defaults* pathname-defaults))
                (loop
-                 (let ((index (sb-thread:with-mutex (queue-lock)
+                 (let ((index (bordeaux-threads:with-lock-held (queue-lock)
                                 (when (< next count)
                                   (prog1 next (incf next))))))
                    (unless index (return))
@@ -80,13 +82,13 @@ the results in LIST's order."
                            (serious-condition (condition)
                              (make-worker-error condition)))))))))
       (let ((threads (loop repeat (max 1 (min jobs count))
-                           collect (sb-thread:make-thread #'worker
-                                                          :name "meridian worker"))))
+                           collect (bordeaux-threads:make-thread
+                                    #'worker :name "meridian worker"))))
         (unwind-protect
-             (mapc #'sb-thread:join-thread threads)
+             (mapc #'bordeaux-threads:join-thread threads)
           (dolist (thread threads)
-            (when (sb-thread:thread-alive-p thread)
-              (ignore-errors (sb-thread:terminate-thread thread)))))))
+            (when (bordeaux-threads:thread-alive-p thread)
+              (ignore-errors (bordeaux-threads:destroy-thread thread)))))))
     (let ((failure (find-if #'worker-error-p results)))
       (when failure
         (error (worker-error-condition failure))))

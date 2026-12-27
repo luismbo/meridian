@@ -197,7 +197,9 @@ entry from a worker thread is unusable.
 
 The system installs itself into two documented hooks, `*parallel-map*` and
 `*report-lock-function*`, and changes nothing until `:jobs` exceeds 1. It
-currently needs SBCL's threads.
+depends on [bordeaux-threads](https://github.com/sionescu/bordeaux-threads)
+for its threads and locks; the core does not. So far it has only been tested
+on SBCL.
 
 ## Compatibility layers
 
@@ -249,7 +251,7 @@ toolkit — `print-report`, `print-failure-detail`, `print-value-table` and
 friends — that any custom reporter needs.
 
 Known limits: exact lines are SBCL-only so far (CCL's source notes are
-unverified); `:timeout` and `:jobs` need SBCL; and output from threads a test
+unverified); `:timeout` needs SBCL, and `:jobs` is untested elsewhere; and output from threads a test
 spawns *itself* escapes capture, because dynamic bindings do not cross
 `make-thread` — the same reason the parallel runner has to hand each worker
 the run's context explicitly.

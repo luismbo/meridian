@@ -35,7 +35,7 @@
 
 (defsystem "meridian/parallel"
   :description "Run a suite's tests on several threads."
-  :license "MIT" :depends-on ("meridian")
+  :license "MIT" :depends-on ("meridian" "bordeaux-threads")
   :pathname "src/" :components ((:file "parallel")))
 
 (defsystem "meridian/compat"
@@ -63,7 +63,7 @@
   :depends-on ("meridian" "uiop"
                "meridian/rt" "meridian/fiasco"
                "meridian/stefil" "meridian/5am"
-               #+(and sbcl sb-thread) "meridian/parallel")
+               "meridian/parallel")
   :pathname "tests/"
   :serial t
   :components ((:file "suite") (:file "running") (:file "compat"))
