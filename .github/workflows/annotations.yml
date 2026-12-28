@@ -63,7 +63,7 @@ jobs:
                            and .path == $file
                            and .start_line == $line
                            and (.title | test("deliberate-failure"; "i"))
-                           and (.message | contains("\n")))' annotations.json; then
+                           and (.message | contains("\n") and contains("100% %0A")))' annotations.json; then
               exit 0
             fi
             sleep 5

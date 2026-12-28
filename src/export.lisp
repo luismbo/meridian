@@ -202,8 +202,8 @@ silently rejects."
                      (shorten-path (location-file location)))
                 (and location (location-line location))
                 (and location (location-column location))
-                (annotation-title test)
-                (percent-encode-newlines (failure-detail test)))))))
+                (percent-encode (annotation-title test))
+                (percent-encode (failure-detail test)))))))
 
 (defun annotation-title (test)
   "GitHub parses ::error <props>::<message>, and properties are
@@ -213,11 +213,13 @@ comma-separated -- so a title may contain neither a colon pair nor a comma."
                       (substitute #\. #\: (princ-to-string (result-suite-name test)))
                       (substitute #\. #\: (princ-to-string (result-name test))))))
 
-(defun percent-encode-newlines (string)
-  "GitHub's annotation syntax is line-oriented; newlines must be escaped."
+(defun percent-encode (string)
+  "GitHub's annotation syntax is line-oriented, so newlines must be escaped --
+and so must the percent sign that introduces an escape."
   (with-output-to-string (out)
     (loop for character across string
           do (case character
+               (#\% (write-string "%25" out))
                (#\Newline (write-string "%0A" out))
                (#\Return (write-string "%0D" out))
                (t (write-char character out))))))

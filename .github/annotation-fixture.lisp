@@ -10,5 +10,6 @@
 (in-package #:annotation-fixture)
 
 (deftest deliberate-failure ()
-  (let ((x 1) (y 2))
-    (is (= x y))))                      ; ANNOTATION-MARKER
+  ;; The literal %0A must reach GitHub as text, not as a line break.
+  (let ((x "100% %0A") (y "other"))
+    (is (string= x y))))                ; ANNOTATION-MARKER
