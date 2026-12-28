@@ -334,6 +334,12 @@ CI silently rejects, which is worse than losing them."
     (is (eq :run (first back)))
     (is (getf (rest back) :suites))))
 
+(deftest github-escapes-percent-signs ()
+  "GitHub decodes %0A, so a literal one has to be sent as %250A."
+  (is (string= "100%25 %250A%0A%0D"
+               (meridian::percent-encode
+                (format nil "100% %0A~c~c" #\Newline #\Return)))))
+
 (deftest export-results-writes-a-file ()
   (let ((path (merge-pathnames "meridian-export-test.xml"
                                (uiop:temporary-directory))))

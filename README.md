@@ -1,5 +1,7 @@
 # meridian
 
+[![test](https://github.com/luismbo/meridian/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/luismbo/meridian/actions/workflows/test.yml)
+
 A testing framework for Common Lisp: failures name a file and a line,
 test output is captured and shown only when something goes wrong, and
 results are data before they are text — so JUnit XML, TAP and GitHub
@@ -240,7 +242,7 @@ report what it actually was. Macros and special operators are left alone.
 Feature-complete against the original plan: core, source locations, output
 capture, exporters, all four compatibility layers, composable fixtures,
 timeouts, rerun-failed and parallel execution. `(asdf:test-system "meridian")`
-runs 86 tests over 174 checks on SBCL in about two seconds, with a clean
+runs 87 tests over 175 checks on SBCL in about two seconds, with a clean
 compile and no dependencies in the core.
 
 Writing the compatibility layers added five things to the public API, which
