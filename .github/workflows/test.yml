@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      QUICKLISP_DIST: "2026-01-01"
+      QUICKLISP_DIST: http://beta.quicklisp.org/dist/quicklisp/2026-01-01/distinfo.txt
       QUICKLISP_SHA256: 4a7a5c2aebe0716417047854267397e24a44d0cce096127411e9ce9ccfeb2c17
     steps:
       - uses: actions/checkout@v7
@@ -38,18 +38,19 @@ jobs:
                --eval '(asdf:load-system "meridian")'
 
       - name: Install Quicklisp
+        id: quicklisp
         run: |
           curl -sSfL --retry 3 -o "$RUNNER_TEMP/quicklisp.lisp" https://beta.quicklisp.org/quicklisp.lisp
           echo "$QUICKLISP_SHA256  $RUNNER_TEMP/quicklisp.lisp" | sha256sum --check
           sbcl --noinform --non-interactive \
                --load "$RUNNER_TEMP/quicklisp.lisp" \
-               --eval "(quicklisp-quickstart:install :dist-version \"$QUICKLISP_DIST\")"
+               --eval "(quicklisp-quickstart:install :dist-url \"$QUICKLISP_DIST\")"
 
       - name: Run the tests
         run: sbcl --noinform --non-interactive --load ~/quicklisp/setup.lisp --load .github/run-tests.lisp
 
       - name: Run the tests in parallel
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.quicklisp.outcome == 'success' }}
         env:
           JOBS: 4
         run: sbcl --noinform --non-interactive --load ~/quicklisp/setup.lisp --load .github/run-tests.lisp
