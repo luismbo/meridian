@@ -77,6 +77,15 @@
 
 (defun fixture-trace () (reverse mr-running::*trace*))
 
+;;; The traced fixtures all push onto one global, which tests running at once
+;;; under :JOBS would share.
+(define-fixture own-trace ()
+  "Give each test a private fixture trace."
+  (let ((mr-running::*trace* '()))
+    (call-next)))
+
+(setf (meridian:suite-fixtures "MERIDIAN/TEST") '(own-trace))
+
 (defun run-fixture-test (name &rest arguments)
   (setf mr-running::*trace* '())
   (apply #'run-quietly (list (find-symbol (string name)
