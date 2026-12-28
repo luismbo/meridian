@@ -1,5 +1,7 @@
 # meridian
 
+[![test](https://github.com/luismbo/meridian/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/luismbo/meridian/actions/workflows/test.yml)
+
 A testing framework for Common Lisp: failures name a file and a line,
 test output is captured and shown only when something goes wrong, and
 results are data before they are text — so JUnit XML, TAP and GitHub

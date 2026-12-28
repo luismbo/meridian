@@ -1,0 +1,55 @@
+name: test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sbcl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      QUICKLISP_DIST: "2026-01-01"
+      QUICKLISP_SHA256: 4a7a5c2aebe0716417047854267397e24a44d0cce096127411e9ce9ccfeb2c17
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install SBCL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sbcl
+          sbcl --version
+
+      # Before Quicklisp is installed, so a stray dependency cannot be found.
+      - name: Load the core with no dependencies
+        run: |
+          sbcl --noinform --non-interactive \
+               --eval '(require :asdf)' \
+               --eval '(asdf:load-asd (truename "meridian.asd"))' \
+               --eval '(asdf:load-system "meridian")'
+
+      - name: Install Quicklisp
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/quicklisp.lisp" https://beta.quicklisp.org/quicklisp.lisp
+          echo "$QUICKLISP_SHA256  $RUNNER_TEMP/quicklisp.lisp" | sha256sum --check
+          sbcl --noinform --non-interactive \
+               --load "$RUNNER_TEMP/quicklisp.lisp" \
+               --eval "(quicklisp-quickstart:install :dist-version \"$QUICKLISP_DIST\")"
+
+      - name: Run the tests
+        run: sbcl --noinform --non-interactive --load ~/quicklisp/setup.lisp --load .github/run-tests.lisp
+
+      - name: Run the tests in parallel
+        if: ${{ !cancelled() }}
+        env:
+          JOBS: 4
+        run: sbcl --noinform --non-interactive --load ~/quicklisp/setup.lisp --load .github/run-tests.lisp

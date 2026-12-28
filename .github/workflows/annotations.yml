@@ -1,0 +1,73 @@
+# Checks the :github exporter against GitHub itself.  "emit" exports a
+# deliberate failure but succeeds; "verify" asks the API what was recorded.
+# Every run leaves one red annotation, so this only runs when it is relevant.
+name: annotations
+
+on:
+  pull_request:
+    paths:
+      - src/export.lisp
+      - src/source-location.lisp
+      - .github/annotation-fixture.lisp
+      - .github/workflows/annotations.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  emit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install SBCL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sbcl
+
+      - name: Export a deliberate failure
+        run: |
+          sbcl --noinform --non-interactive \
+               --eval '(require :asdf)' \
+               --eval '(asdf:load-asd (truename "meridian.asd"))' \
+               --eval '(asdf:load-system "meridian")' \
+               --eval '(load (compile-file ".github/annotation-fixture.lisp"))' \
+               --eval '(meridian:export-results (meridian:run "annotation-fixture") :github)'
+
+  verify:
+    needs: emit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the annotation GitHub recorded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file=.github/annotation-fixture.lisp
+          line=$(grep -n 'ANNOTATION-MARKER' "$file" | cut -d: -f1)
+          # A job's id is also its check run's id.
+          job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+                  --jq '.jobs[] | select(.name == "emit") | .id')
+          for attempt in 1 2 3 4 5; do
+            gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" > annotations.json
+            if jq -e --arg file "$file" --argjson line "$line" \
+                 'any(.[]; .annotation_level == "failure"
+                           and .path == $file
+                           and .start_line == $line
+                           and (.title | test("deliberate-failure"; "i"))
+                           and (.message | contains("\n")))' annotations.json; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "No matching annotation at $file:$line; GitHub recorded:"
+          jq . annotations.json
+          exit 1
