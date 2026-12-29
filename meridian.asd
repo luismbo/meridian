@@ -62,12 +62,14 @@
 
 (defsystem "meridian/test"
   :description "Meridian's own test suite, written in meridian."
-  :depends-on ("meridian" "uiop" "bordeaux-threads"
+  :depends-on ("meridian" "uiop"
                "meridian/rt" "meridian/fiasco"
                "meridian/stefil" "meridian/5am"
-               "meridian/parallel")
+               ;; Miser has threads, but bordeaux-threads has no port to it.
+               (:feature (:not :miser) "bordeaux-threads")
+               (:feature (:not :miser) "meridian/parallel"))
   :pathname "tests/"
   :serial t
-  :components ((:file "suite") (:file "running") (:file "integrity")
+  :components ((:file "threads") (:file "suite") (:file "running") (:file "integrity")
                (:file "compat"))
   :perform (test-op (o c) (symbol-call :meridian :run-or-error "meridian/test")))

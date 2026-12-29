@@ -3,6 +3,11 @@
 
 (in-package #:meridian)
 
+;;; Miser ships its threads as a module that is not loaded by default.
+#+miser
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (require "miser-thread"))
+
 ;;; ------------------------------------------------------------------
 ;;; One recursive lock.  The core has no dependencies, but a test may spawn
 ;;; threads whether or not MERIDIAN/PARALLEL is loaded.
@@ -11,7 +16,8 @@
   #+sbcl (sb-thread:make-mutex :name "meridian results")
   #+ccl (ccl:make-lock "meridian results")
   #+(and ecl threads) (mp:make-lock :name "meridian results" :recursive t)
-  #-(or sbcl ccl (and ecl threads)) (list :lock))
+  #+miser (miser-thread:make-recursive-lock :name "meridian results")
+  #-(or sbcl ccl (and ecl threads) miser) (list :lock))
 
 (defmacro with-result-lock (&body body)
   "Run BODY with exclusive access to the results being filled in."
@@ -19,15 +25,17 @@
   #+ccl `(ccl:with-lock-grabbed (*result-lock*) ,@body)
   #+(and ecl threads) `(mp:with-lock (*result-lock*) ,@body)
   #+abcl `(threads:synchronized-on *result-lock* ,@body)
+  #+miser `(miser-thread:with-recursive-lock (*result-lock*) ,@body)
   ;; Without a native lock, borrow the one MERIDIAN/PARALLEL provides.
-  #-(or sbcl ccl (and ecl threads) abcl)
+  #-(or sbcl ccl (and ecl threads) abcl miser)
   `(call-serialized (lambda () ,@body)))
 
 (defun main-thread-p ()
   "True in the image's initial thread, where known."
   #+sbcl (sb-thread:main-thread-p)
   #+ccl (eq ccl:*current-process* ccl::*initial-process*)
-  #-(or sbcl ccl) nil)
+  #+miser (miser-thread:main-thread-p)
+  #-(or sbcl ccl miser) nil)
 
 ;;; ------------------------------------------------------------------
 ;;; Backtraces
@@ -44,7 +52,8 @@
                for number from 0
                do (format stream "~&~d: ~a~%" number frame))
   #+clisp (system::print-backtrace :out stream :limit count)
-  #-(or sbcl ccl ecl abcl clisp) (progn stream count nil))
+  #+miser (miser-ext:backtrace :stream stream :count count)
+  #-(or sbcl ccl ecl abcl clisp miser) (progn stream count nil))
 
 (defun backtrace-lines (&optional (count 100))
   "The stack as a list of strings, innermost frame first, without meridian's
@@ -77,14 +86,15 @@ own frames at either end where they can be recognised.  Never signals."
 ;;;
 ;;; The standard *DEBUGGER-HOOK* is not enough: under --non-interactive SBCL
 ;;; quits before consulting it, and ECL never shows it to a new thread.  Each of
-;;; SBCL, ECL and ABCL has an *INVOKE-DEBUGGER-HOOK* that comes first.  CCL has
+;;; SBCL, ECL, ABCL and Miser has an *INVOKE-DEBUGGER-HOOK* that comes first.  CCL has
 ;;; no such variable; there, APPLICATION-ERROR is the way in (see threads.lisp).
 
 (defparameter *hook-variable*
   #+sbcl 'sb-ext:*invoke-debugger-hook*
   #+ecl 'ext:*invoke-debugger-hook*
   #+abcl 'sys::*invoke-debugger-hook*
-  #-(or sbcl ecl abcl) '*debugger-hook*)
+  #+miser 'miser-ext:*invoke-debugger-hook*
+  #-(or sbcl ecl abcl miser) '*debugger-hook*)
 
 (defun call-with-global-values (function)
   "Call FUNCTION where special variables have their global values.  SLIME binds
@@ -104,13 +114,24 @@ value.  Returns the old value."
   (let ((old (sb-ext:symbol-global-value *hook-variable*)))
     (setf (sb-ext:symbol-global-value *hook-variable*) (funcall function old))
     old)
-  #-sbcl
+  #+miser
+  (let ((old (miser-ext:symbol-global-value *hook-variable*)))
+    (setf (miser-ext:symbol-global-value *hook-variable*) (funcall function old))
+    old)
+  #-(or sbcl miser)
   (let ((old nil))
     (call-with-global-values
      (lambda ()
        (setf old (symbol-value *hook-variable*)
              (symbol-value *hook-variable*) (funcall function old))))
     old))
+
+#+miser
+(defun disabled-hook ()
+  "The hook that DISABLE-DEBUGGER sets, found without leaving it set."
+  (let ((miser-ext:*invoke-debugger-hook* nil))
+    (miser-ext:disable-debugger)
+    miser-ext:*invoke-debugger-hook*))
 
 (defun debugger-disabled-p (hook)
   "True when the implementation was told to quit rather than debug."
@@ -121,7 +142,9 @@ value.  Returns the old value."
   ;; ABCL calls its terminal interactive even when it is /dev/null.
   #+abcl (or ext:*batch-mode*
              (null (java:jstatic "console" "java.lang.System")))
-  #-(or sbcl ccl abcl) nil)
+  ;; What MISER-EXT:DISABLE-DEBUGGER installs, and scripts start with.
+  #+miser (eq hook (disabled-hook))
+  #-(or sbcl ccl abcl miser) nil)
 
 (defun slime-connected-p ()
   "True when this thread is evaluating something for SLIME or SLY, whose

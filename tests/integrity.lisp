@@ -6,7 +6,7 @@
 (in-package #:mr-integrity)
 
 (defun in-thread (function)
-  (bordeaux-threads:join-thread (bordeaux-threads:make-thread function)))
+  (mr-threads:join-thread (mr-threads:make-thread function)))
 
 (defun in-thread-with-warnings (function)
   "Run FUNCTION in a thread, and signal here any warning it signalled there."
@@ -43,8 +43,7 @@
 (defun skip-in-a-worker ()
   "For tests that cannot share the image with others running at once: those of
 attribution without a context, and those that change the test registry."
-  (when (equal "meridian worker"
-               (bordeaux-threads:thread-name (bordeaux-threads:current-thread)))
+  (when (mr-threads:in-worker-p)
     (skip "needs to be the only test running")))
 
 (deftest skipping-does-not-excuse-an-earlier-failure ()
@@ -71,19 +70,19 @@ either, and becomes a result of its own."
   (unless (parallel-available-p) (skip "meridian/parallel is not loaded"))
   (let* ((started 0)
          (signalled 0)
-         (lock (bordeaux-threads:make-lock))
+         (lock (mr-threads:make-lock))
          (names '(mr-integrity::overlaps-1 mr-integrity::overlaps-2)))
     (labels ((incf-signalled ()
-             (bordeaux-threads:with-lock-held (lock) (incf signalled)))
+             (mr-threads:with-lock-held (lock) (incf signalled)))
            (body ()
-             (bordeaux-threads:with-lock-held (lock) (incf started))
+             (mr-threads:with-lock-held (lock) (incf started))
              ;; Neither test checks anything until both are running.
              (loop repeat 500 until (>= started 2) do (sleep 0.01))
              (mr-integrity::in-thread
               (lambda ()
                 (handler-case (is (= 1 2))
                   (meridian:unattributed-check () (incf-signalled)))))
-             (bordeaux-threads:with-lock-held (lock) (incf started))
+             (mr-threads:with-lock-held (lock) (incf started))
              (loop repeat 500 until (>= started 4) do (sleep 0.01))))
       (unwind-protect
            (progn
@@ -192,12 +191,14 @@ either, and becomes a result of its own."
 (deftest context-by-test-lambda ()
   (in-thread (test-lambda () (is (= 1 2)))))
 
+#-miser
 (deftest context-by-default-bindings ()
   (let ((bordeaux-threads:*default-special-bindings*
           (acons 'meridian:*test-context* meridian:*test-context*
                  bordeaux-threads:*default-special-bindings*)))
     (in-thread (lambda () (is (= 1 2))))))
 
+#-miser
 (deftest context-by-default-bindings-2 ()
   (let ((bordeaux-threads-2:*default-special-bindings*
           (acons 'meridian:*test-context* meridian:*test-context*
@@ -217,6 +218,7 @@ either, and becomes a result of its own."
 
 (deftest a-passed-on-context-attributes-exactly ()
   "Including under :JOBS, where these run at once."
+  #+miser (skip "needs bordeaux-threads")
   (let* ((names '(mr-integrity::context-by-test-lambda
                   mr-integrity::context-by-default-bindings
                   mr-integrity::context-by-default-bindings-2
@@ -266,7 +268,7 @@ whose check fails once the second is running; the second waits for it."
             :function (lambda ()
                         (is t)
                         (setf thread
-                              (bordeaux-threads:make-thread
+                              (mr-threads:make-thread
                                (test-lambda ()
                                  (loop repeat 1000 until go-ahead do (sleep 0.01))
                                  (handler-case (is (= 1 2))
@@ -277,10 +279,10 @@ whose check fails once the second is running; the second waits for it."
                         (is t)
                         (setf go-ahead t)
                         ;; Only once: CCL blocks on joining a thread again.
-                        (bordeaux-threads:join-thread (shiftf thread nil))))
+                        (mr-threads:join-thread (shiftf thread nil))))
            (funcall function names))
       (setf go-ahead t)
-      (when thread (ignore-errors (bordeaux-threads:join-thread thread)))
+      (when thread (ignore-errors (mr-threads:join-thread thread)))
       (mapc #'meridian:remove-test names))))
 
 (deftest a-late-check-is-not-blamed-on-the-next-test ()
@@ -314,12 +316,16 @@ whose check fails once the second is running; the second waits for it."
 
 (in-package #:mr-integrity)
 
-(defun breaks () (error "broken on purpose"))
+(defun breaks ()
+  ;; ECL's native compiler only keeps track of the stack in such code.
+  #+ecl (declare (optimize (debug 3)))
+  ;; Not a tail call, which would leave no trace of BREAKS on the stack.
+  (list (error "broken on purpose")))
 
 (defun in-failing-thread (function)
   "Run FUNCTION in a thread that may die, and wait without joining it."
-  (let ((thread (bordeaux-threads:make-thread function)))
-    (loop repeat 500 while (bordeaux-threads:thread-alive-p thread)
+  (let ((thread (mr-threads:make-thread function)))
+    (loop repeat 500 while (mr-threads:thread-alive-p thread)
           do (sleep 0.01))))
 
 (deftest breaks-here ()

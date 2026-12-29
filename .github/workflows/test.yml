@@ -13,13 +13,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  QUICKLISP_DIST: http://beta.quicklisp.org/dist/quicklisp/2026-01-01/distinfo.txt
+  QUICKLISP_SHA256: 4a7a5c2aebe0716417047854267397e24a44d0cce096127411e9ce9ccfeb2c17
+
 jobs:
   sbcl:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    env:
-      QUICKLISP_DIST: http://beta.quicklisp.org/dist/quicklisp/2026-01-01/distinfo.txt
-      QUICKLISP_SHA256: 4a7a5c2aebe0716417047854267397e24a44d0cce096127411e9ce9ccfeb2c17
     steps:
       - uses: actions/checkout@v7
 
@@ -54,3 +55,79 @@ jobs:
         env:
           JOBS: 4
         run: sbcl --noinform --non-interactive --load ~/quicklisp/setup.lisp --load .github/run-tests.lisp
+
+  roswell:
+    name: ${{ matrix.lisp }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        lisp: [ccl-bin/1.13, ecl/24.5.10, abcl-bin/1.9.2]
+    env:
+      LISP: ${{ matrix.lisp }}
+      ROSWELL_VERSION: 26.10.119
+      ROSWELL_SHA256: 34f18cd1d628c4051f2730996d6307eabd1ec40a8bd69940576d1d3b7ce287d2
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Roswell
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/roswell.deb" \
+               "https://github.com/roswell/roswell/releases/download/v$ROSWELL_VERSION/roswell_$ROSWELL_VERSION-1_amd64.deb"
+          echo "$ROSWELL_SHA256  $RUNNER_TEMP/roswell.deb" | sha256sum --check
+          sudo apt-get update
+          # ECL needs M4 to build, and /etc/protocols to download anything.
+          sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/roswell.deb" m4 netbase
+
+      # ECL is built from source, which takes minutes.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.roswell
+          key: roswell-${{ env.ROSWELL_VERSION }}-${{ matrix.lisp }}
+
+      - name: Install ${{ matrix.lisp }}
+        run: ros install "$LISP"
+
+      - name: Install Quicklisp
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/quicklisp.lisp" https://beta.quicklisp.org/quicklisp.lisp
+          echo "$QUICKLISP_SHA256  $RUNNER_TEMP/quicklisp.lisp" | sha256sum --check
+          ros -L sbcl-bin +Q -l "$RUNNER_TEMP/quicklisp.lisp" \
+              -e "(quicklisp-quickstart:install :dist-url \"$QUICKLISP_DIST\")" -q
+
+      # A Lisp that ends up in its debugger waits for ever.
+      - name: Run the tests
+        id: tests
+        timeout-minutes: 8
+        run: ros -L "${LISP%%/*}" +Q -l ~/quicklisp/setup.lisp -l .github/run-tests.lisp < /dev/null
+
+      - name: Run the tests in parallel
+        if: ${{ !cancelled() && steps.tests.conclusion != 'skipped' }}
+        timeout-minutes: 8
+        env:
+          JOBS: 4
+        run: ros -L "${LISP%%/*}" +Q -l ~/quicklisp/setup.lisp -l .github/run-tests.lisp < /dev/null
+
+  # Not by way of Roswell: 26.10.119 does not know Miser, and its development
+  # version only finds Miser 0.0.1, which has no threads.  The tests that need
+  # bordeaux-threads are skipped, as that has no port to Miser yet.
+  miser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      MISER_VERSION: 0.6.0
+      MISER_SHA256: 1dd4a2b922dfb0abb4cca1ae4bee818df14e8afbb908402d8c12b4aecec5be66
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Miser
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/miser.zip" \
+               "https://github.com/coalton-lang/miser/releases/download/v$MISER_VERSION/miser-linux-x64-musl-v$MISER_VERSION.zip"
+          echo "$MISER_SHA256  $RUNNER_TEMP/miser.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/miser.zip" -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/miser/miser" "$RUNNER_TEMP/miser/toolkit/miser-vm"
+
+      - name: Run the tests
+        run: '"$RUNNER_TEMP/miser/miser" .github/run-tests.lisp < /dev/null'

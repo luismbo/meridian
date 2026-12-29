@@ -207,8 +207,8 @@ entry from a worker thread is unusable.
 The system installs itself into two documented hooks, `*parallel-map*` and
 `*report-lock-function*`, and changes nothing until `:jobs` exceeds 1. It
 depends on [bordeaux-threads](https://github.com/sionescu/bordeaux-threads)
-for its threads and locks; the core does not. It has been tested on SBCL, CCL,
-ECL and ABCL.
+for its threads and locks; the core does not. It is tested on SBCL, CCL, ECL
+and ABCL. There is no port of it to Miser yet, so no `:jobs` there either.
 
 ## Compatibility layers
 
@@ -303,7 +303,7 @@ In an interactive session, so does any error in a thread without a context, but
 unrecorded, since the thread may have nothing to do with the tests.
 
 This works by replacing the global debugger hook during a run:
-`*invoke-debugger-hook*` on SBCL, ECL and ABCL, and `*debugger-hook*`
+`*invoke-debugger-hook*` on SBCL, ECL, ABCL and Miser, and `*debugger-hook*`
 elsewhere, except on CCL, which has a method on `ccl:application-error`
 instead. The previous hook is called for everything else, and restored.
 
@@ -333,10 +333,12 @@ toolkit — `print-report`, `print-failure-detail`, `print-value-table` and
 friends — that any custom reporter needs.
 
 Known limits: exact lines are SBCL-only so far (CCL's source notes are
-unverified); `:timeout` needs SBCL; CI only covers SBCL, though the suite also passes on CCL
-1.13, ECL 24.5 and ABCL 1.9; CLISP calls any terminal interactive, so pass it
-`:on-failure :continue` in CI; and output from threads a test
-spawns *itself* escapes capture (its checks need not, see [above](#checks-in-other-threads)), because dynamic bindings do not cross
+unverified); `:timeout` needs SBCL; backtraces on ECL only show natively
+compiled functions if they were compiled with `(debug 3)`; CI covers SBCL,
+CCL, ECL, ABCL and Miser, but not CLISP, which calls any terminal interactive,
+so pass it `:on-failure :continue` in CI; and output from threads a test
+spawns *itself* escapes capture (its checks need not, see
+[above](#checks-in-other-threads)), because dynamic bindings do not cross
 `make-thread` — the same reason the parallel runner has to hand each worker
 the run's context explicitly.
 
