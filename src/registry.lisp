@@ -21,6 +21,12 @@ free, with no second hierarchy mechanism in the core.")
 Off by default: a test named FOO would otherwise clash with the FOO it tests.
 The compatibility layers for stefil and fiasco bind this to T.")
 
+(defun load-stamp ()
+  "(file . write-date) for the file being loaded, or NIL at the REPL."
+  (when *load-truename*
+    (cons (namestring *load-truename*)
+          (ignore-errors (file-write-date *load-truename*)))))
+
 (defclass test ()
   ((name          :initarg :name          :reader test-name)
    (function      :initarg :function      :accessor test-function)
@@ -29,7 +35,9 @@ The compatibility layers for stefil and fiasco bind this to T.")
    (timeout       :initarg :timeout       :initform nil :reader test-timeout)
    (location      :initarg :location      :initform nil :reader test-location)
    (documentation :initarg :documentation :initform nil :reader test-documentation)
-   (suite         :initarg :suite         :initform nil :reader %explicit-suite)))
+   (suite         :initarg :suite         :initform nil :reader %explicit-suite)
+   ;; Identifies the version of the file being loaded; see DUPLICATE-TEST-P.
+   (load-stamp    :initform (load-stamp)  :reader test-load-stamp)))
 
 (defmethod print-object ((test test) stream)
   (print-unreadable-object (test stream :type t)
@@ -42,10 +50,34 @@ at definition time or by *SUITE*."
       (let ((package (symbol-package (test-name test))))
         (if package (package-name package) "#:UNINTERNED"))))
 
+(defun duplicate-test-p (old new)
+  "True when NEW is a second test of the same name, not OLD being reloaded.
+That is: they come from different files, or from different places in one
+version of one file.  An edited file has a new write date, so a test that
+merely moved within it is not a duplicate."
+  (let ((old-location (test-location old))
+        (new-location (test-location new)))
+    (when (and old-location new-location
+               (test-load-stamp old) (test-load-stamp new))
+      (let ((old-file (location-source-file old-location))
+            (new-file (location-source-file new-location)))
+        (and old-file new-file
+             (or (string/= old-file new-file)
+                 (and (equal (test-load-stamp old) (test-load-stamp new))
+                      (not (equal (location-position old-location)
+                                  (location-position new-location))))))))))
+
 (defun register-test (name &rest initargs)
-  (let ((test (apply #'make-instance 'test :name name initargs)))
-    (unless (gethash name *tests*)
-      (push name *definition-order*))
+  (let ((test (apply #'make-instance 'test :name name initargs))
+        (old (gethash name *tests*)))
+    (cond ((null old)
+           (push name *definition-order*))
+          ((duplicate-test-p old test)
+           (warn "Test ~s, defined in ~a, replaces the one of the same name ~
+                  defined in ~a."
+                 name
+                 (location-source-file (test-location test))
+                 (location-source-file (test-location old)))))
     (setf (gethash name *tests*) test)
     name))
 
@@ -119,6 +151,17 @@ a package name   that suite and its children"
 
 ;;; ------------------------------------------------------------------
 
+(defun check-deftest-options (name options)
+  "Reject a misspelled option: ignoring (:TAG (:SLOW)) would quietly run, or
+skip, the wrong tests."
+  (let ((known '(:tags :fixtures :timeout :function :suite)))
+    (unless (and (proper-list-p options) (evenp (length options)))
+      (error "The options of test ~s are not a property list: ~s" name options))
+    (loop for (key nil) on options by #'cddr
+          unless (member key known)
+            do (error "Unknown option ~s in test ~s.  The options are ~{~s~^, ~}."
+                      key name known))))
+
 (defmacro deftest (name options &body body)
   "Define a test named NAME.
 
@@ -130,8 +173,8 @@ OPTIONS is a plist:
   :suite \"NAME\"    override the package-derived suite
 
 Tests are not functions by default; run one with (RUN 'NAME)."
-  (let* ((options (if (listp options) options (list options)))
-         (tags (getf options :tags))
+  (check-deftest-options name options)
+  (let* ((tags (getf options :tags))
          (fixtures (getf options :fixtures))
          (timeout (getf options :timeout))
          (suite (getf options :suite))

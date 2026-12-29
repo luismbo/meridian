@@ -9,6 +9,7 @@
   :pathname "src/"
   :serial t
   :components ((:file "package")
+               (:file "platform")
                (:file "conditions")
                (:file "source-location")
                (:file "results")
@@ -20,6 +21,7 @@
                ;; REPORT before ASSERTIONS: a check reports itself as it
                ;; happens, so *REPORTER* and REPORT-CHECK must already exist.
                (:file "report")
+               (:file "threads")
                (:file "assertions")
                (:file "run")
                (:file "export"))
@@ -60,11 +62,12 @@
 
 (defsystem "meridian/test"
   :description "Meridian's own test suite, written in meridian."
-  :depends-on ("meridian" "uiop"
+  :depends-on ("meridian" "uiop" "bordeaux-threads"
                "meridian/rt" "meridian/fiasco"
                "meridian/stefil" "meridian/5am"
                "meridian/parallel")
   :pathname "tests/"
   :serial t
-  :components ((:file "suite") (:file "running") (:file "compat"))
+  :components ((:file "suite") (:file "running") (:file "integrity")
+               (:file "compat"))
   :perform (test-op (o c) (symbol-call :meridian :run-or-error "meridian/test")))

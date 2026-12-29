@@ -61,20 +61,18 @@ silently rejects."
   "The multi-line body: the form, where it was, and the values."
   (with-output-to-string (out)
    (let ((*package* (suite-package (result-suite-name test-result))))
-    (case (result-status test-result)
-      ((:errored :timed-out)
+    (when (member (result-status test-result) '(:errored :timed-out))
        (format out "unhandled ~a~@[ at ~a~]:~%~a~%"
                (type-of (result-condition test-result))
                (location-string (result-location test-result))
                (result-condition test-result)))
-      (t
-       (dolist (assertion (result-assertions test-result))
-         (when (eq (result-status assertion) :failed)
-           (format out "~@[~a~%~]assertion failed~@[ at ~a~]:~%    ~s~%"
-                   (result-description assertion)
-                   (location-string (result-location assertion))
-                   (result-form assertion))
-           (print-value-table (result-values assertion) out))))))))
+    (dolist (assertion (result-assertions test-result))
+      (when (eq (result-status assertion) :failed)
+        (format out "~@[~a~%~]assertion failed~@[ at ~a~]:~%    ~s~%"
+                (result-description assertion)
+                (location-string (result-location assertion))
+                (result-form assertion))
+        (print-value-table (result-values assertion) out))))))
 
 (defun failed-assertions (test-result)
   (remove-if-not (lambda (a) (eq (result-status a) :failed))
@@ -117,7 +115,9 @@ silently rejects."
           (xml-escape (result-name test))
           (result-duration test))
   (let ((status (result-status test))
-        (body (failure-detail test)))
+        (body (with-output-to-string (out)
+                (write-string (failure-detail test) out)
+                (print-backtrace test out nil))))
     (case status
       (:passed (format stream "/>~%"))
       (t
@@ -260,6 +260,8 @@ and so must the percent sign that introduces an escape."
                   (list :stderr (result-captured-error test)))
                 (when (result-condition test)
                   (list :condition (princ-to-string (result-condition test))))
+                (when (result-backtrace test)
+                  (list :backtrace (result-backtrace test)))
                 (list :checks (mapcar #'result-sexp (result-assertions test))))))
 
 (defmethod result-sexp ((assertion assertion-result))

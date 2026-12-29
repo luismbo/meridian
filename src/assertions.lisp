@@ -2,33 +2,24 @@
 
 (in-package #:meridian)
 
-(defvar *current-test-result* nil
-  "The TEST-RESULT being filled in, or NIL outside a run.")
-
-(defun current-test-result () *current-test-result*)
-
-(defvar *expect-failures* nil
-  "When true, a failing check is recorded :EXPECTED-FAILURE and does not fail
-its test.  Bind it with WITH-EXPECTED-FAILURES.")
-
 (defvar *on-failure* :default
-  "What a failing check does:
+  "What a failing check does, and an unhandled error:
   :debug        enter the debugger (restarts: CONTINUE, ABORT-TEST)
-  :continue     signal CHECK-FAILED and carry on
+  :continue     signal ASSERTION-FAILED and carry on
   :abort-test   give up on the rest of this test
-  :default      :debug when interactive, :continue otherwise")
+  :default      :debug when interactive, :continue otherwise
+An error has nothing to carry on with, so for it only :DEBUG makes a difference.")
 
 (defun interactive-p ()
-  #+sbcl (and (null sb-ext:*invoke-debugger-hook*)
-              (ignore-errors (and (interactive-stream-p *terminal-io*) t)))
-  #-sbcl (ignore-errors (and (interactive-stream-p *terminal-io*) t)))
+  "True when someone is there to use the debugger."
+  (and (not (debugger-disabled-p (underlying-hook)))
+       (or (slime-connected-p)
+           (ignore-errors (and (interactive-stream-p *terminal-io*) t)))))
 
 (defun effective-on-failure ()
   (if (eq *on-failure* :default)
       (if (interactive-p) :debug :continue)
       *on-failure*))
-
-;;; ------------------------------------------------------------------
 
 (defun record-check (passed form location values description arguments)
   "Record one check against the current test.  Returns true when it passed.
@@ -36,7 +27,9 @@ This is the whole assertion protocol: a compatibility layer only needs this,
 which is why it takes an already-computed boolean rather than a form -- a
 layer with its own comparison predicate (RT's EQUALP-WITH-CASE, say) calls
 straight into it."
-  (let* ((expected (and (not passed) *expect-failures*))
+  (let* ((expected (and (not passed)
+                        *test-context*
+                        (context-expect-failures *test-context*)))
          (assertion
            (make-instance 'assertion-result
                           :name form
@@ -47,18 +40,20 @@ straight into it."
                                         (expected :expected-failure)
                                         (t :failed))
                           :description (when description
-                                         (apply #'format nil description arguments))))
-         (result *current-test-result*))
-    (when result
-      (push assertion (result-assertions result)))
-    (when *current-reporter*
-      (call-serialized (lambda () (report-check *current-reporter* assertion))))
-    (cond (passed t)
-          (expected
-           (when (and result (eq (result-status result) :passed))
-             (setf (result-status result) :expected-failure))
-           nil)
-          (t (note-failure assertion result) nil))))
+                                         (apply #'format nil description arguments)))))
+    (multiple-value-bind (foreign problem) (attach-check assertion)
+      (when *current-reporter*
+        (call-serialized (lambda () (report-check *current-reporter* assertion))))
+      ;; Recorded already, in case whoever runs this thread handles errors.
+      (when problem
+        (error problem))
+      (cond (passed t)
+            (expected nil)
+            ;; Another thread has no test to abort and no handler of the
+            ;; test's.  Even signalling would do harm there:
+            ;; BT2:JOIN-THREAD reports any condition as an abnormal exit.
+            (foreign nil)
+            (t (note-failure assertion) nil)))))
 
 (defmacro with-expected-failures (&body body)
   "Checks that fail in BODY are recorded :EXPECTED-FAILURE, which is not a
@@ -66,12 +61,23 @@ status that fails a build."
   `(call-with-expected-failures (lambda () ,@body)))
 
 (defun call-with-expected-failures (thunk)
-  (let ((*expect-failures* t))
+  (let ((*test-context* (make-test-context :expect-failures t)))
     (funcall thunk)))
 
-(defun note-failure (assertion result)
-  (when result
-    (setf (result-status result) :failed))
+(defun enter-debugger (condition)
+  "Invoke the debugger with the real output streams.
+*DEBUG-IO* is never captured, so the interactive debugger works -- but SBCL's
+non-interactive debugger hook reports to *ERROR-OUTPUT*, which is captured, and
+the process would die with its own diagnostic inside a string stream."
+  (let* ((stream (or (and *current-reporter*
+                          (reporter-stream *current-reporter*))
+                     *terminal-io*))
+         (*standard-output* stream)
+         (*error-output* stream))
+    (invoke-debugger condition)))
+
+(defun note-failure (assertion)
+  "Do what :ON-FAILURE says about a failure already recorded."
   (let ((condition (make-condition 'assertion-failed
                                    :form (result-form assertion)
                                    :location (result-location assertion)
@@ -79,22 +85,13 @@ status that fails a build."
                                    :description (result-description assertion))))
     (ecase (effective-on-failure)
       (:debug
-       ;; *DEBUG-IO* is never captured, so the interactive debugger works --
-       ;; but SBCL's non-interactive debugger hook reports to *ERROR-OUTPUT*,
-       ;; which is captured.  Restore the real streams for the entry, or the
-       ;; process dies with its own diagnostic inside a string stream.
-       (let* ((stream (or (and *current-reporter*
-                               (reporter-stream *current-reporter*))
-                          *terminal-io*))
-              (*standard-output* stream)
-              (*error-output* stream))
-         (restart-case (invoke-debugger condition)
-           (continue ()
-             :report "Carry on with the rest of this test."
-             nil)
-           (abort-test ()
-             :report "Give up on the rest of this test."
-             (throw 'abort-test nil)))))
+       (restart-case (enter-debugger condition)
+         (continue ()
+           :report "Carry on with the rest of this test."
+           nil)
+         (abort-test ()
+           :report "Give up on the rest of this test."
+           (throw 'abort-test nil))))
       ;; ASSERTION-FAILED is deliberately not an ERROR, so signalling it here
       ;; cannot unwind the test through the runner's SERIOUS-CONDITION handler.
       (:continue

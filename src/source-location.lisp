@@ -30,6 +30,23 @@
                             (and p (namestring p)))
                    :package-name ,(package-name *package*)))
 
+;;; Cheap identity, available without resolving (so without reading a file).
+
+(defun location-source-file (location)
+  (or (location-file location)
+      #+sbcl
+      (let ((native (location-native location)))
+        (and native (sb-c:definition-source-location-namestring native)))))
+
+(defun location-position (location)
+  "Where in its file LOCATION is, in a form only good for comparing."
+  #+sbcl
+  (let ((native (location-native location)))
+    (and native
+         (list (sb-c:definition-source-location-toplevel-form-number native)
+               (sb-c:definition-source-location-form-number native))))
+  #-sbcl (progn location nil))
+
 ;;; ------------------------------------------------------------------
 ;;; Reading a source file back, recording where each list started.
 

@@ -27,6 +27,8 @@
    (location        :initarg :location   :initform nil :accessor result-location)
    (assertions      :initform nil :accessor result-assertions)
    (condition       :initform nil :accessor result-condition)
+   ;; Strings, innermost frame first.
+   (backtrace       :initform nil :accessor result-backtrace)
    (captured-output :initform nil :accessor result-captured-output)
    (captured-error  :initform nil :accessor result-captured-error)))
 

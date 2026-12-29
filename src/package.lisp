@@ -24,7 +24,10 @@
 
    ;; the assertion protocol (for compatibility layers)
    #:here #:record-check #:current-test-result
-   #:with-expected-failures #:*expect-failures*
+   #:with-expected-failures
+
+   ;; checks in other threads
+   #:*test-context* #:test-lambda #:unattributed-check
 
    ;; running
    #:run #:run-or-error #:run-test
@@ -34,14 +37,14 @@
    #:*define-test-functions*
 
    ;; conditions and restarts
-   #:test-failure #:assertion-failed #:test-skip #:skip-reason
+   #:abort-test #:test-failure #:assertion-failed #:test-skip #:skip-reason
    #:test-timed-out #:timeout-seconds
    #:failure-form #:failure-location #:failure-values #:failure-description
 
    ;; results
    #:run-result #:suite-result #:test-result #:assertion-result
    #:result-name #:result-status #:result-duration #:result-children
-   #:result-assertions #:result-condition #:result-location #:result-form
+   #:result-assertions #:result-condition #:result-backtrace #:result-location #:result-form
    #:result-captured-output #:result-captured-error #:result-values
    #:result-description #:result-seed #:result-start-time
    #:result-suite-name #:result-tests #:result-suites
@@ -54,6 +57,7 @@
    #:reporter-stream #:*current-reporter*
    ;; toolkit for writing a reporter
    #:print-report #:print-failure-detail #:print-captured
+   #:print-backtrace #:*backtrace-length*
    #:print-value-table #:qualified-name #:status-character #:suite-package
 
    ;; export

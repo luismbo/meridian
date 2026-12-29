@@ -108,7 +108,14 @@ in a CI log and replayed anywhere: `(run "my-lib/test" :seed 8419230576)`.
 | `:jobs` | run this many tests at once (needs `meridian/parallel`) |
 
 `:on-failure :default` enters the debugger when interactive and carries on
-when not, so the same test suite suits both the REPL and CI.
+when not, so the same test suite suits both the REPL and CI. "Interactive"
+means a terminal, or SLIME or SLY.
+
+The debugger is entered for failed checks and for unhandled errors. Its
+`abort-test` restart gives up on the test; `continue` carries on after a failed
+check, and an error's own restarts resume the test as if nothing had happened.
+Otherwise an error is recorded with its backtrace, of which the report shows
+`*backtrace-length*` frames and `result-backtrace` has the rest.
 
 ## Exporting
 
@@ -200,8 +207,8 @@ entry from a worker thread is unusable.
 The system installs itself into two documented hooks, `*parallel-map*` and
 `*report-lock-function*`, and changes nothing until `:jobs` exceeds 1. It
 depends on [bordeaux-threads](https://github.com/sionescu/bordeaux-threads)
-for its threads and locks; the core does not. So far it has only been tested
-on SBCL.
+for its threads and locks; the core does not. It has been tested on SBCL, CCL,
+ECL and ABCL.
 
 ## Compatibility layers
 
@@ -237,12 +244,85 @@ rather than producing a nested child result. `5am:run` returns a meridian
 function, each argument is evaluated into a variable so a failure can
 report what it actually was. Macros and special operators are left alone.
 
+## Checks in other threads
+
+Dynamic bindings do not cross thread creation, so a new thread does not know
+which test it is working for. `*test-context*` is the one variable that says,
+and `test-lambda` is a `lambda` that remembers it:
+
+```lisp
+(deftest squares-in-parallel ()
+  (let ((thread (bt:make-thread (test-lambda () (is (= 4 (square 2)))))))
+    (bt:join-thread thread)))
+
+(lparallel:pmap 'list (test-lambda (x) (is (plusp (square x)))) '(1 2 3))
+```
+
+When you do not control the function, bind `*test-context*` through whatever
+the thread API offers for initial bindings. For bordeaux-threads:
+
+```lisp
+(let ((bt:*default-special-bindings*
+        (acons 'meridian:*test-context* meridian:*test-context*
+               bt:*default-special-bindings*)))
+  (code-that-spawns-threads))
+```
+
+- Pass the variable's *value*, as above. These alists hold forms, and a form
+  naming the variable may be evaluated in the new thread, where it is `nil`.
+  The value is an opaque object that evaluates to itself.
+- `bordeaux-threads` and `bordeaux-threads-2` each have their own
+  `*default-special-bindings*`. Neither affects threads made directly with an
+  implementation's API, nor a pool's existing threads, nor (unless you bind it
+  there too) threads started by the new threads.
+- The context carries `with-expected-failures`. It does not carry captured
+  output; pass `*standard-output*` on yourself if you need it, but only one
+  thread should write to it at a time.
+- Outside the test's own thread a failed check never enters the debugger or
+  aborts the test, whatever `:on-failure` says, and `skip` has no test to skip.
+
+Without the context, a check goes to the running test if there is only one,
+which is always so without `:jobs`. If there are several, the check signals an
+`unattributed-check` error, whether it passed or not. So does a check made
+after its test has finished: join threads before the test returns. Either way
+it is recorded first, in an `UNATTRIBUTED-CHECKS` result that fails the run, in
+case something handles the error. Once the run is over, a late failure is a
+warning.
+
+### Errors in other threads
+
+An error that a spawned thread does not handle makes its test `:errored`, with
+the thread's backtrace, whether or not anyone joins the thread. The test is
+found as for a check, or else the error becomes an `UNATTRIBUTED-ERROR` result.
+Only that thread is ended, so the run survives even under SBCL's
+`--non-interactive` or CCL's `--batch`. A test waiting for something the dead
+thread should have done will still wait; give it a `:timeout`.
+
+With `:on-failure :debug` the error is recorded and then goes to the debugger.
+In an interactive session, so does any error in a thread without a context, but
+unrecorded, since the thread may have nothing to do with the tests.
+
+This works by replacing the global debugger hook during a run:
+`*invoke-debugger-hook*` on SBCL, ECL and ABCL, and `*debugger-hook*`
+elsewhere, except on CCL, which has a method on `ccl:application-error`
+instead. The previous hook is called for everything else, and restored.
+
+## Success that means nothing
+
+A failed check stays failed: a later `skip` does not excuse it, and neither
+does making it [in a thread the test spawned](#checks-in-other-threads).
+
+The report warns about tests that passed without checking anything and about
+runs that selected no tests; `run-or-error` treats the latter as an error,
+except for `:failed`. `deftest` rejects options it does not know, and loading
+a second test of the same name warns, though reloading a file does not.
+
 ## Status
 
 Feature-complete against the original plan: core, source locations, output
 capture, exporters, all four compatibility layers, composable fixtures,
 timeouts, rerun-failed and parallel execution. `(asdf:test-system "meridian")`
-runs 87 tests over 175 checks on SBCL in about two seconds, with a clean
+runs 113 tests over 235 checks on SBCL in about two seconds, with a clean
 compile and no dependencies in the core.
 
 Writing the compatibility layers added five things to the public API, which
@@ -253,8 +333,10 @@ toolkit — `print-report`, `print-failure-detail`, `print-value-table` and
 friends — that any custom reporter needs.
 
 Known limits: exact lines are SBCL-only so far (CCL's source notes are
-unverified); `:timeout` needs SBCL, and `:jobs` is untested elsewhere; and output from threads a test
-spawns *itself* escapes capture, because dynamic bindings do not cross
+unverified); `:timeout` needs SBCL; CI only covers SBCL, though the suite also passes on CCL
+1.13, ECL 24.5 and ABCL 1.9; CLISP calls any terminal interactive, so pass it
+`:on-failure :continue` in CI; and output from threads a test
+spawns *itself* escapes capture (its checks need not, see [above](#checks-in-other-threads)), because dynamic bindings do not cross
 `make-thread` — the same reason the parallel runner has to hand each worker
 the run's context explicitly.
 

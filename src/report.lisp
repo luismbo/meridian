@@ -80,25 +80,38 @@ output capture is installed, so it always reaches the real terminal."))
         (format stream "~&---- ~a stderr ----~%~a~&~%" name
                 (result-captured-error test-result))))))
 
+(defvar *backtrace-length* 10
+  "How many frames of an error's backtrace a report shows.  NIL shows all that
+were kept, which RESULT-BACKTRACE has too.")
+
+(defun print-backtrace (test-result stream &optional (length *backtrace-length*))
+  (let* ((frames (result-backtrace test-result))
+         (more (and length (> (length frames) length) (- (length frames) length))))
+    (when frames
+      (format stream "~%  backtrace:~%~{    ~a~%~}~@[    ... ~d more~%~]"
+              (if more (subseq frames 0 length) frames)
+              more))))
+
 (defun print-failure-detail (test-result stream)
   (format stream "~&---- ~a ----~%" (qualified-name test-result))
   (let ((*package* (suite-package (result-suite-name test-result))))
-   (case (result-status test-result)
-    ((:errored :timed-out)
-     (let ((condition (result-condition test-result)))
-       (format stream "unhandled ~a~@[ at ~a~]:~2%    ~a~%"
-               (type-of condition)
-               (location-string (result-location test-result))
-               condition)))
-    (t
-     (dolist (assertion (result-assertions test-result))
-       (when (eq (result-status assertion) :failed)
-         (format stream "~@[~a~2%~]assertion failed~@[ at ~a~]:~2%    ~s~%"
-                 (result-description assertion)
-                 (location-string (result-location assertion))
-                 (result-form assertion))
-         (print-value-table (result-values assertion) stream)
-         (terpri stream))))))
+    (when (member (result-status test-result) '(:errored :timed-out))
+      (let ((condition (result-condition test-result)))
+        (format stream "unhandled ~a~@[ at ~a~]:~2%    ~a~%"
+                (type-of condition)
+                (location-string (result-location test-result))
+                condition)
+        (print-backtrace test-result stream)
+        (terpri stream)))
+    ;; Also for an error: what failed before it is often the reason for it.
+    (dolist (assertion (result-assertions test-result))
+      (when (eq (result-status assertion) :failed)
+        (format stream "~@[~a~2%~]assertion failed~@[ at ~a~]:~2%    ~s~%"
+                (result-description assertion)
+                (location-string (result-location assertion))
+                (result-form assertion))
+        (print-value-table (result-values assertion) stream)
+        (terpri stream))))
   (terpri stream))
 
 (defun print-report (run stream)
@@ -124,7 +137,21 @@ Exported because it is what a custom reporter's END-RUN usually wants."
             (reduce #'+ tests :key (lambda (r) (length (result-assertions r)))
                               :initial-value 0)
             (length tests)
-            (and (result-seed run) (not (passed-p run)) (result-seed run)))))
+            (and (result-seed run) (not (passed-p run)) (result-seed run)))
+    (print-vacuous-warnings tests stream)))
+
+(defun print-vacuous-warnings (tests stream)
+  "Point out success that means nothing: no tests, or tests with no checks."
+  (let ((unchecked (remove-if-not (lambda (test)
+                                    (and (eq (result-status test) :passed)
+                                         (null (result-assertions test))))
+                                  tests)))
+    (when (null tests)
+      (format stream "~&warning: no tests were selected~%"))
+    (when unchecked
+      (format stream "~&warning: ~d test~:p passed without checking anything:~%~
+                      ~{  ~a~%~}"
+              (length unchecked) (mapcar #'qualified-name unchecked)))))
 
 ;;; ------------------------------------------------------------------
 ;;; DOTS -- the default.  One line per suite, one character per test.

@@ -122,8 +122,9 @@ state file."
   "Names of the tests on the stack, so a nested run cannot re-enter one.")
 
 (defun run-test (test)
-  "Run TEST and return its TEST-RESULT.  Touches no shared state, so a
-parallel runner can call it from several threads at once."
+  "Run TEST and return its TEST-RESULT.  The only shared state it touches is
+behind WITH-RESULT-LOCK, so a parallel runner can call it from several
+threads at once."
   (let* ((result (make-instance 'test-result
                                 :name (test-name test)
                                 :suite-name (test-suite-name test)
@@ -148,24 +149,34 @@ parallel runner can call it from several threads at once."
                             :format-arguments (list (test-name test))))
       (call-serialized (lambda () (end-test *current-reporter* result)))
       (return-from run-test result))
-    (let ((*current-test-result* result)
-          (*running-tests* (cons (test-name test) *running-tests*)))
+    (with-result-lock
+      (push (cons result (current-test-result)) *active-results*))
+    (unwind-protect
+     (let ((*test-context* (make-test-context :result result))
+           (*in-test-thread* t)
+           (*running-tests* (cons (test-name test) *running-tests*)))
       (catch 'abort-test
         (block test
           (handler-bind ((test-skip
                            (lambda (condition)
-                             (setf (result-status result) :skipped
-                                   (result-condition result) condition)
+                             ;; Skipping abandons the rest of the test; it
+                             ;; does not excuse a check that already failed.
+                             (with-result-lock
+                               (unless (bad-status-p (result-status result))
+                                 (setf (result-status result) :skipped
+                                       (result-condition result) condition)))
                              (return-from test)))
                          (test-timed-out
                            (lambda (condition)
-                             (setf (result-status result) :timed-out
-                                   (result-condition result) condition)
+                             ;; A thread that died may be why it hung.
+                             (with-result-lock
+                               (unless (eq (result-status result) :errored)
+                                 (setf (result-status result) :timed-out
+                                       (result-condition result) condition)))
                              (return-from test)))
                          (serious-condition
                            (lambda (condition)
-                             (setf (result-status result) :errored
-                                   (result-condition result) condition)
+                             (error-with-backtrace result condition)
                              (return-from test))))
             (call-with-capture
              capture
@@ -174,13 +185,31 @@ parallel runner can call it from several threads at once."
                 (test-timeout test)
                 (lambda ()
                   (call-with-fixtures fixtures (test-function test))))))))))
+      ;; Closing the result and retiring it are one step, so a straggling
+      ;; thread cannot add to a list that has already been reversed.
+      (with-result-lock
+        (setf *active-results* (delete result *active-results* :key #'car)
+              (result-assertions result) (nreverse (result-assertions result)))))
     (finish-capture capture)
     (setf (result-duration result) (- (now) start)
           (result-captured-output result) (capture-out-text capture)
-          (result-captured-error result) (capture-err-text capture)
-          (result-assertions result) (nreverse (result-assertions result)))
+          (result-captured-error result) (capture-err-text capture))
     (call-serialized (lambda () (end-test *current-reporter* result)))
     result))
+
+(defun error-with-backtrace (result condition)
+  "Record an unhandled error in the test's own thread, after offering it to the
+debugger if :ON-FAILURE says so.  Taking a restart there other than ABORT-TEST,
+such as the CONTINUE of a CERROR, resumes the test and records nothing."
+  (let ((backtrace
+          ;; No room for that when the stack or the heap has run out.
+          (unless (typep condition 'storage-condition)
+            (backtrace-lines))))
+    (when (eq (effective-on-failure) :debug)
+      (restart-case (enter-debugger condition)
+        (abort-test ()
+          :report "Give up on the rest of this test.")))
+    (record-error result condition backtrace)))
 
 (defun run-suite (suite-result tests jobs)
   (call-serialized (lambda () (begin-suite *current-reporter* suite-result)))
@@ -189,8 +218,14 @@ parallel runner can call it from several threads at once."
     (setf (result-tests suite-result)
           (if (and (> jobs 1) *parallel-map* (rest tests))
               (funcall *parallel-map* jobs #'run-test tests)
-              (mapcar #'run-test tests))
-          (result-duration suite-result) (- (now) start)
+              (mapcar #'run-test tests)))
+    (let ((extra (orphan-results (result-name suite-result)
+                                 (context-run *test-context*))))
+      (dolist (result extra)
+        (call-serialized (lambda () (end-test *current-reporter* result))))
+      (setf (result-tests suite-result)
+            (append (result-tests suite-result) extra)))
+    (setf (result-duration suite-result) (- (now) start)
           (result-status suite-result)
           (roll-up-status (mapcar #'result-status (result-tests suite-result)))))
   (call-serialized (lambda () (end-suite *current-reporter* suite-result)))
@@ -251,9 +286,17 @@ anything else."
                 collect (make-instance 'suite-result :name name)))
     (begin-run *current-reporter* run)
     (let ((start (now)))
-      (loop for (nil . suite-tests) in groups
-            for suite-result in (result-suites run)
-            do (run-suite suite-result suite-tests jobs))
+      (note-run-started run)
+      (unwind-protect
+           (let ((*test-context* (make-test-context
+                                  :run run :on-failure (effective-on-failure)))
+                 (*in-run-thread* t))
+             (loop for (nil . suite-tests) in groups
+                   for suite-result in (result-suites run)
+                   do (run-suite suite-result suite-tests jobs)))
+        ;; Whatever arrived since the last suite closed.
+        (note-run-finished run)
+        (mapc #'warn-of-orphan (take-orphans run)))
       (setf (result-duration run) (- (now) start)))
     (setf (result-status run)
           (roll-up-status (mapcar #'result-status (all-test-results run))))
@@ -264,9 +307,16 @@ anything else."
 
 (defun run-or-error (&rest arguments)
   "Run, then signal an error if anything failed.  This is the shape ASDF's
-TEST-OP wants: a non-local exit is how a build gets failed."
-  (let ((run (apply #'run arguments)))
-    (or (passed-p run)
-        (error "meridian: ~d of ~d test~:p did not pass."
-               (+ (count-of run :failed) (count-of run :errored))
-               (length (all-test-results run))))))
+TEST-OP wants: a non-local exit is how a build gets failed.
+
+Selecting no tests is an error too, since a gate that checked nothing should
+not open -- except for (RUN-OR-ERROR :FAILED), where nothing left to rerun is
+good news."
+  (let* ((run (apply #'run arguments))
+         (tests (all-test-results run)))
+    (cond ((not (passed-p run))
+           (error "meridian: ~d of ~d test~:p did not pass."
+                  (length (failed-names run)) (length tests)))
+          ((and (null tests) (not (eq (first arguments) :failed)))
+           (error "meridian: no tests were selected, so nothing was checked."))
+          (t run))))

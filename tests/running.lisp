@@ -180,6 +180,7 @@ in the fixture body covers the test body."
 ;;; Timeouts
 
 (deftest a-slow-test-times-out-rather-than-hanging ()
+  (needs-timeouts)
   (let* ((run (run-fixture-test 'hits-its-timeout))
          (result (only-test run)))
     (is (eq :timed-out (meridian:result-status result)))
@@ -189,18 +190,21 @@ in the fixture body covers the test body."
 (deftest a-timeout-is-reported-with-a-reason ()
   "A timed-out test has no failed assertion, so the report has to fall back
 to the condition -- it printed an empty block once."
+  (needs-timeouts)
   (let ((run (run-fixture-test 'hits-its-timeout)))
     (let ((text (with-output-to-string (stream)
                   (meridian:print-failure-detail (only-test run) stream))))
       (is (search "timeout" (string-downcase text))))))
 
 (deftest a-timeout-counts-in-the-summary ()
+  (needs-timeouts)
   (let* ((run (run-fixture-test 'hits-its-timeout))
          (text (with-output-to-string (stream)
                  (meridian:print-report run stream))))
     (is (search "1 timed out" text))))
 
 (deftest a-timeout-is-a-junit-error ()
+  (needs-timeouts)
   (let* ((run (run-fixture-test 'hits-its-timeout))
          (xml (with-output-to-string (stream)
                 (meridian:write-results run :junit stream))))

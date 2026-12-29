@@ -83,6 +83,12 @@ variable keeps the error at run time where the test needs it.")
 (defun only-test (run)
   (first (meridian:all-test-results run)))
 
+(defun needs-exact-locations ()
+  #-sbcl (skip "exact locations are only implemented for SBCL"))
+
+(defun needs-timeouts ()
+  #-sbcl (skip "timeouts are only implemented for SBCL"))
+
 (defun marker-line (file marker)
   (let* ((text (meridian::file-text file))
          (position (and text (search marker text))))
@@ -95,6 +101,7 @@ variable keeps the error at run time where the test needs it.")
 (deftest assertion-location-is-exact ()
   "A failure must name the line the assertion was written on, not the line
 the test was defined on."
+  (needs-exact-locations)
   (let* ((run (fixture 'known-line))
          (result (only-test run))
          (assertion (first (meridian:result-assertions result)))
@@ -111,6 +118,7 @@ the test was defined on."
       (is (= expected reported)))))
 
 (deftest location-renders-as-file-and-line ()
+  (needs-exact-locations)
   (let* ((run (fixture 'known-line))
          (assertion (first (meridian:result-assertions (only-test run))))
          (rendered (meridian:location-string (meridian:result-location assertion))))
@@ -318,6 +326,7 @@ CI silently rejects, which is worse than losing them."
     (is (search "# SKIP" tap))))
 
 (deftest github-annotations-carry-a-file-and-line ()
+  (needs-exact-locations)
   (let ((text (with-output-to-string (s)
                 (meridian:write-results (fixture 'known-line) :github s))))
     (is (search "::error file=" text))
