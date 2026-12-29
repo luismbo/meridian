@@ -25,6 +25,17 @@
 (deftest skipped () (skip-unless nil) (is nil))
 (deftest parameterised (n &optional (m 1)) (is (= n m)))
 
+(fiasco:define-test-package #:mc-fiasco-nesting)
+(in-package #:mc-fiasco-nesting)
+
+(deftest same (n &key (as 1)) (is (= n as)) :returned)
+(deftest breaks () (error "broken on purpose"))
+(deftest calls-others ()
+  (is (eq :returned (same 1)))
+  (same 2)
+  (breaks)
+  (same 3 :as 3))
+
 ;;; --------------------------------------------------------------- stefil
 
 (defpackage #:mc-stefil (:use #:cl #:stefil))
@@ -157,6 +168,16 @@ defined as a function and left out of the registry."
   (is (fboundp 'mc-fiasco::parameterised))
   (is-not (meridian:find-test 'mc-fiasco::parameterised))
   (is (mc-fiasco::parameterised 1 1)))
+
+(deftest fiasco-tests-called-from-a-test-are-subtests ()
+  (let* ((run (quietly (fiasco:run-tests '(mc-fiasco-nesting::calls-others))))
+         (result (only-test run)))
+    (is (equal '("(SAME 1 1)" "(SAME 2 1)" "BREAKS" "(SAME 3 3)")
+               (mapcar #'meridian:result-name (meridian:result-subtests result))))
+    (is (equal '(:passed :failed :errored :passed)
+               (mapcar #'meridian:result-status (meridian:result-subtests result))))
+    (is (= 1 (length (meridian:result-assertions result))))
+    (is (= 4 (getf (fiasco:extract-test-run-statistics) :assertion-count)))))
 
 (deftest fiasco-statistics-are-a-plist ()
   (quietly (fiasco:run-tests '(mc-fiasco::passes mc-fiasco::expected)))

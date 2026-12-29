@@ -34,7 +34,8 @@ the way they were written rather than fully qualified."
   (or (and name (find-package name)) *package*))
 
 (defun qualified-name (test-result)
-  (format nil "~a::~a" (result-suite-name test-result) (result-name test-result)))
+  (format nil "~a::~{~a~^ / ~}" (result-suite-name test-result)
+          (result-path test-result)))
 
 ;;; ------------------------------------------------------------------
 
@@ -90,6 +91,12 @@ were kept, which RESULT-BACKTRACE has too.")
       "assertion failed"))
 
 (defun print-failure-detail (test-result stream)
+  "Print what went wrong in TEST-RESULT and in its subtests."
+  (dolist (result (with-subtests test-result))
+    (when (failed-itself-p result)
+      (print-own-failure-detail result stream))))
+
+(defun print-own-failure-detail (test-result stream)
   (format stream "~&---- ~a ----~%" (qualified-name test-result))
   (let ((*package* (suite-package (result-suite-name test-result))))
     (when (member (result-status test-result) '(:errored :timed-out))
@@ -133,10 +140,11 @@ Exported because it is what a custom reporter's END-RUN usually wants."
             (plusp-or-nil (count-of run :expected-failure))
             (plusp-or-nil (count-of run :unexpected-pass))
             (result-duration run))
-    (format stream "~&~d check~:p in ~d test~:p~@[ · rerun with :seed ~d~]~%"
-            (reduce #'+ tests :key (lambda (r) (length (result-assertions r)))
-                              :initial-value 0)
+    (format stream "~&~d check~:p in ~d test~:p~@[ with ~d subtest~:p~]~@[ · rerun with :seed ~d~]~%"
+            (reduce #'+ tests :key #'check-count)
             (length tests)
+            (plusp-or-nil (reduce #'+ tests
+                                  :key (lambda (r) (1- (length (with-subtests r))))))
             (and (result-seed run) (not (passed-p run)) (result-seed run)))
     (print-vacuous-warnings tests stream)))
 
@@ -144,8 +152,8 @@ Exported because it is what a custom reporter's END-RUN usually wants."
   "Point out success that means nothing: no tests, or tests with no checks."
   (let ((unchecked (remove-if-not (lambda (test)
                                     (and (eq (result-status test) :passed)
-                                         (null (result-assertions test))))
-                                  tests)))
+                                         (null (result-children test))))
+                                  (mapcan #'with-subtests (copy-list tests)))))
     (when (null tests)
       (format stream "~&warning: no tests were selected~%"))
     (when unchecked
@@ -192,6 +200,12 @@ Exported because it is what a custom reporter's END-RUN usually wants."
           (qualified-name test-result)
           (string-downcase (symbol-name (result-status test-result)))
           (result-duration test-result))
+  (dolist (subtest (rest (with-subtests test-result)))
+    (format (reporter-stream r) "~vt~a ... ~a (~,3fs)~%"
+            (* 2 (length (rest (result-path subtest))))
+            (result-name subtest)
+            (string-downcase (symbol-name (result-status subtest)))
+            (result-duration subtest)))
   (finish-output (reporter-stream r)))
 
 (defmethod end-run ((r verbose-reporter) run)

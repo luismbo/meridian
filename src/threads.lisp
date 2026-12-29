@@ -184,17 +184,7 @@ thread other than the test's own, and an error to signal if it has no owner."
         (cond
           ((and result (not late))
            (push assertion (result-assertions result))
-           (case (result-status assertion)
-             (:failed
-              (when (member (result-status result)
-                            '(:passed :expected-failure :unexpected-pass))
-                (setf (result-status result) :failed)))
-             (:unexpected-pass
-              (when (member (result-status result) '(:passed :expected-failure))
-                (setf (result-status result) :unexpected-pass)))
-             (:expected-failure
-              (when (eq (result-status result) :passed)
-                (setf (result-status result) :expected-failure)))))
+           (note-status result (result-status assertion)))
           ;; Not in a run at all: a check evaluated by hand.
           ((not foreign))
           (t

@@ -56,25 +56,47 @@ it is defined as a function and left unregistered."
 ;;; ------------------------------------------------------------------
 ;;; Expansions.
 
+(defvar *entering* nil
+  "The name of the test that the runner is about to call.")
+
+(defun lambda-list-variables (lambda-list)
+  "The variables that LAMBDA-LIST binds, but for &AUX."
+  (loop for item in lambda-list
+        until (eq item '&aux)
+        unless (member item lambda-list-keywords)
+          collect (let ((variable (if (consp item) (first item) item)))
+                    ;; &KEY allows ((:keyword variable) default).
+                    (if (consp variable) (second variable) variable))))
+
+(defun nested-label (name arguments)
+  (if arguments (cons name arguments) name))
+
 (defun expand-deftest (name-spec args body framework)
-  "The stefil/fiasco DEFTEST: a test is also an ordinary function."
+  "The stefil/fiasco DEFTEST: a test is also an ordinary function.  Called from
+another test, it is a subtest of that."
   (declare (ignore framework))
   (multiple-value-bind (name options) (parse-name-with-args name-spec)
     (let ((suite (getf options :in))
           (runnable (lambda-list-runnable-p args)))
       `(progn
-         ,(if runnable
-              ;; Calling the function outside a run starts one, which is how
-              ;; stefil behaves at the REPL.
-              `(defun ,name ,args
-                 (if (meridian:current-test-result)
-                     (progn ,@body)
-                     (meridian:run (list ',name))))
-              `(defun ,name ,args ,@body))
+         (defun ,name ,args
+           (flet ((,name () ,@body))
+             (cond ((eq *entering* ',name)
+                    (let ((*entering* nil)) (,name)))
+                   ((meridian:current-test-result)
+                    (meridian:subtest (nested-label
+                                       ',name (list ,@(lambda-list-variables args)))
+                      (,name)))
+                   (t
+                    ;; Calling the function outside a run starts one, which is
+                    ;; how stefil behaves at the REPL.
+                    ,(if runnable
+                         `(meridian:run (list ',name))
+                         `(,name))))))
          ,@(when runnable
              `((meridian:register-test
                 ',name
-                :function (lambda () (,name))
+                :function (lambda () (let ((*entering* ',name)) (,name)))
                 :suite (or ,(when suite `(suite-path-of ',suite)) meridian:*suite*)
                 :location (meridian:here))))
          ',name))))
@@ -118,8 +140,7 @@ suite *is* a package in meridian, nothing else is needed."
                                 (meridian:count-of run :errored))
               :assertion-count
               (reduce #'+ tests
-                      :key (lambda (result) (length (meridian:result-assertions result)))
-                      :initial-value 0)
+                      :key #'meridian:check-count)
               :expected-failure-count (meridian:count-of run :expected-failure)
               :skip-count (meridian:count-of run :skipped)
               :duration (meridian:result-duration run)))))

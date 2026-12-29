@@ -36,6 +36,8 @@ The compatibility layers for stefil and fiasco bind this to T.")
    (location      :initarg :location      :initform nil :reader test-location)
    (documentation :initarg :documentation :initform nil :reader test-documentation)
    (suite         :initarg :suite         :initform nil :reader %explicit-suite)
+   ;; For a copy that runs only some subtests; see RESULT-ONLY.
+   (only          :initarg :only          :initform nil :reader test-only)
    ;; Identifies the version of the file being loaded; see DUPLICATE-TEST-P.
    (load-stamp    :initform (load-stamp)  :reader test-load-stamp)))
 
@@ -121,11 +123,47 @@ merely moved within it is not a duplicate."
            (intersection tags (test-tags test)))
        (not (intersection exclude-tags (test-tags test)))))
 
+(defun restrict-test (test paths)
+  "A copy of TEST that runs only the subtests that PATHS lead to."
+  (make-instance 'test :name (test-name test)
+                       :function (test-function test)
+                       :tags (test-tags test)
+                       :fixtures (test-fixtures test)
+                       :timeout (test-timeout test)
+                       :location (test-location test)
+                       :documentation (test-documentation test)
+                       :suite (%explicit-suite test)
+                       :only paths))
+
+(defun subtest-path-p (object)
+  "True when OBJECT is (test-name label...)."
+  (and (consp object) (stringp (second object))))
+
+(defun find-listed-tests (list)
+  "The tests in LIST, whose elements are names or (name label...).  Several
+subtests of one test make one test."
+  (loop for (item . rest) on list
+        for name = (if (subtest-path-p item) (first item) item)
+        for test = (or (find-test name)
+                       (error "There is no test named ~s." name))
+        for before = (ldiff list rest)
+        if (not (subtest-path-p item))
+          collect test
+        else unless (or (member name list)
+                        (find name (butlast before)
+                              :key (lambda (item) (if (consp item) (first item)))))
+          collect (restrict-test
+                   test
+                   (loop for other in list
+                         when (and (consp other) (eq (first other) name))
+                           collect (rest other)))))
+
 (defun select-tests (designator &key tags exclude-tags)
   "Resolve DESIGNATOR to a list of TEST objects.
 NIL / :ALL       every test
 :FAILED          whatever failed in the last run, here or in the state file
-a list           those test names
+a list           those test names, or (name label...) for a subtest
+(name label...)  that one subtest
 a test name      that one test
 a package name   that suite and its children"
   (let ((tests
@@ -136,10 +174,8 @@ a package name   that suite and its children"
                  (loop for name in (previously-failed-names)
                        for test = (find-test name)
                        when test collect test))
-                ((listp designator)
-                 (loop for name in designator
-                       collect (or (find-test name)
-                                   (error "There is no test named ~s." name))))
+                ((subtest-path-p designator) (find-listed-tests (list designator)))
+                ((listp designator) (find-listed-tests designator))
                 ((and (symbolp designator) (find-test designator))
                  (list (find-test designator)))
                 (t (let ((found (all-tests designator)))

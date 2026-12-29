@@ -32,7 +32,16 @@
    ;; Strings, innermost frame first.
    (backtrace       :initform nil :accessor result-backtrace)
    (captured-output :initform nil :accessor result-captured-output)
-   (captured-error  :initform nil :accessor result-captured-error)))
+   (captured-error  :initform nil :accessor result-captured-error)
+   (subtests        :initform nil :accessor result-subtests)
+   ;; Every label used so far, to tell apart subtests that share one.
+   (labels          :initform nil :accessor result-labels)
+   ;; The subtests to run, each a list of labels leading to it; NIL for all.
+   (only            :initarg :only :initform nil :accessor result-only)))
+
+(defclass subtest-result (test-result)
+  ((parent :initarg :parent :initform nil :reader result-parent))
+  (:documentation "Part of a test, made by SUBTEST.  Its name is a string."))
 
 (defclass assertion-result (result)
   ((form        :initarg :form        :initform nil :accessor result-form)
@@ -60,10 +69,12 @@ A check that passed did not keep that, so its values are printed as they are now
 
 (defmethod result-children ((r run-result))       (result-suites r))
 (defmethod result-children ((r suite-result))     (result-tests r))
-(defmethod result-children ((r test-result))      (result-assertions r))
+(defmethod result-children ((r test-result))
+  (append (result-assertions r) (result-subtests r)))
 (defmethod result-children ((r assertion-result)) nil)
 
 (defun all-test-results (run)
+  "The result of every test in RUN.  Subtests are part of those."
   (loop for suite in (result-suites run) append (result-tests suite)))
 
 (defun count-of (run status)
@@ -82,6 +93,37 @@ A check that passed did not keep that, so its values are printed as they are now
     (run-result (notany (lambda (r) (bad-status-p (result-status r)))
                         (all-test-results result)))
     (result (not (bad-status-p (result-status result))))))
+
+(defun failed-itself-p (test-result)
+  "True when more is wrong with TEST-RESULT than that a subtest failed."
+  (or (member (result-status test-result) '(:errored :timed-out))
+      (some (lambda (assertion) (bad-status-p (result-status assertion)))
+            (result-assertions test-result))))
+
+(defun with-subtests (test-result)
+  "TEST-RESULT followed by its subtests, theirs, and so on."
+  (cons test-result (mapcan #'with-subtests (copy-list (result-subtests test-result)))))
+
+(defun check-count (test-result)
+  "How many checks TEST-RESULT has, including those in subtests."
+  (reduce #'+ (with-subtests test-result)
+          :key (lambda (result) (length (result-assertions result)))))
+
+(defun note-status (test-result status)
+  "Let a check or a subtest that ended with STATUS affect TEST-RESULT."
+  (let ((old (result-status test-result)))
+    (ecase status
+      ((:passed :skipped))
+      (:expected-failure
+       (when (eq old :passed)
+         (setf (result-status test-result) status)))
+      (:unexpected-pass
+       (when (member old '(:passed :expected-failure))
+         (setf (result-status test-result) status)))
+      ;; That a subtest had an error does not mean that its test had one.
+      ((:failed :errored :timed-out)
+       (when (member old '(:passed :expected-failure :unexpected-pass))
+         (setf (result-status test-result) :failed))))))
 
 (defun roll-up-status (child-statuses)
   "The status a parent takes from its children."

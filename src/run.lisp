@@ -83,17 +83,21 @@ state file."
 test's name, but not on what ran before, so running it alone changes nothing."
   (let* ((run (and *test-context* (context-run *test-context*)))
          (seed (and run (result-seed run)))
-         (name (result-name result))
          ;; FNV-1a, since SXHASH differs between Lisps.
          (hash #xCBF29CE484222325))
-    (when seed
-      (loop for character across (format nil "~a::~a" (result-suite-name result)
-                                         (if (symbolp name)
-                                             (symbol-name name)
-                                             (princ-to-string name)))
-            do (setf hash (ldb (byte 64 0) (* (logxor hash (char-code character))
-                                              #x100000001B3))))
-      (seeded-random-state (logxor hash (ldb (byte 64 0) seed))))))
+    (flet ((add (name)
+             (loop for character across (if (symbolp name)
+                                            (symbol-name name)
+                                            (princ-to-string name))
+                   do (setf hash (ldb (byte 64 0)
+                                      (* (logxor hash (char-code character))
+                                         #x100000001B3))))))
+      (when seed
+        (add (result-suite-name result))
+        (dolist (name (result-path result))
+          (add "::")
+          (add name))
+        (seeded-random-state (logxor hash (ldb (byte 64 0) seed)))))))
 
 (defun fresh-seed ()
   (random (expt 2 48) (make-random-state t)))
@@ -139,6 +143,63 @@ test's name, but not on what ran before, so running it alone changes nothing."
 (defvar *running-tests* '()
   "Names of the tests on the stack, so a nested run cannot re-enter one.")
 
+(defun call-recording-outcome (result enclosing thunk)
+  "Call THUNK, crediting to RESULT its checks and however it ends.  Returns what
+THUNK does, or nothing if it does not return.  ENCLOSING is the result of the
+test we are in, if any."
+  (with-result-lock
+    (push (cons result enclosing) *active-results*))
+  (unwind-protect
+       (let ((*random-state* (or (test-random-state result) *random-state*))
+             (*test-context* (make-test-context :result result)))
+         (catch 'abort-test
+           (block nil
+             (handler-bind
+                 ((test-skip
+                    (lambda (condition)
+                      ;; Skipping abandons the rest of the test; it does not
+                      ;; excuse a check that already failed.
+                      (with-result-lock
+                        (unless (bad-status-p (result-status result))
+                          (setf (result-status result) :skipped
+                                (result-condition result) condition)))
+                      (return (values))))
+                  (test-timed-out
+                    (lambda (condition)
+                      (record-timeout result condition)
+                      (return (values))))
+                  (serious-condition
+                    (lambda (condition)
+                      (cond ((and (typep result 'subtest-result)
+                                  (timeout-p condition))
+                             ;; This is not ours to handle: the time was up for
+                             ;; something that we are only a part of.
+                             (record-timeout
+                              result
+                              (if *timeout*
+                                  (make-condition 'test-timed-out
+                                                  :seconds *timeout*)
+                                  condition)))
+                            (t
+                             (error-with-backtrace result condition)
+                             (return (values)))))))
+               (return-from call-recording-outcome (funcall thunk))))
+           (values)))
+    ;; Closing the result and retiring it are one step, so a straggling
+    ;; thread cannot add to a list that has already been reversed.
+    (with-result-lock
+      (setf *active-results* (delete result *active-results* :key #'car)
+            (result-assertions result) (nreverse (result-assertions result))
+            (result-subtests result) (nreverse (result-subtests result)))
+      (note-missing-subtests result))))
+
+(defun record-timeout (result condition)
+  ;; A thread that died may be why it hung.
+  (with-result-lock
+    (unless (eq (result-status result) :errored)
+      (setf (result-status result) :timed-out
+            (result-condition result) condition))))
+
 (defun run-test (test)
   "Run TEST and return its TEST-RESULT.  The only shared state it touches is
 behind WITH-RESULT-LOCK, so a parallel runner can call it from several
@@ -147,6 +208,7 @@ threads at once."
                                 :name (test-name test)
                                 :suite-name (test-suite-name test)
                                 :location (test-location test)
+                                :only (test-only test)
                                 :start-time (get-universal-time)))
          (capture (make-capture))
          ;; Suite fixtures wrap the test's own, which DEFTEST already put
@@ -167,48 +229,18 @@ threads at once."
                             :format-arguments (list (test-name test))))
       (call-serialized (lambda () (end-test *current-reporter* result)))
       (return-from run-test result))
-    (with-result-lock
-      (push (cons result (current-test-result)) *active-results*))
-    (unwind-protect
-     (let ((*random-state* (or (test-random-state result) *random-state*))
-           (*test-context* (make-test-context :result result))
-           (*in-test-thread* t)
-           (*running-tests* (cons (test-name test) *running-tests*)))
-      (catch 'abort-test
-        (block test
-          (handler-bind ((test-skip
-                           (lambda (condition)
-                             ;; Skipping abandons the rest of the test; it
-                             ;; does not excuse a check that already failed.
-                             (with-result-lock
-                               (unless (bad-status-p (result-status result))
-                                 (setf (result-status result) :skipped
-                                       (result-condition result) condition)))
-                             (return-from test)))
-                         (test-timed-out
-                           (lambda (condition)
-                             ;; A thread that died may be why it hung.
-                             (with-result-lock
-                               (unless (eq (result-status result) :errored)
-                                 (setf (result-status result) :timed-out
-                                       (result-condition result) condition)))
-                             (return-from test)))
-                         (serious-condition
-                           (lambda (condition)
-                             (error-with-backtrace result condition)
-                             (return-from test))))
-            (call-with-capture
-             capture
+    (call-recording-outcome
+     result (current-test-result)
+     (lambda ()
+       (let ((*in-test-thread* t)
+             (*running-tests* (cons (test-name test) *running-tests*)))
+         (call-with-capture
+          capture
+          (lambda ()
+            (call-with-timeout
+             (test-timeout test)
              (lambda ()
-               (call-with-timeout
-                (test-timeout test)
-                (lambda ()
-                  (call-with-fixtures fixtures (test-function test))))))))))
-      ;; Closing the result and retiring it are one step, so a straggling
-      ;; thread cannot add to a list that has already been reversed.
-      (with-result-lock
-        (setf *active-results* (delete result *active-results* :key #'car)
-              (result-assertions result) (nreverse (result-assertions result)))))
+               (call-with-fixtures fixtures (test-function test)))))))))
     (finish-capture capture)
     (setf (result-duration result) (- (now) start)
           (result-captured-output result) (capture-out-text capture)
@@ -225,7 +257,10 @@ such as the CONTINUE of a CERROR, resumes the test and records nothing."
           ;; No room for that when the stack or the heap has run out.
           (unless (typep condition 'storage-condition)
             (backtrace-lines))))
-    (when (eq (effective-on-failure) :debug)
+    (when (eq (if *in-test-thread*
+                  (effective-on-failure)
+                  (context-on-failure *test-context*))
+              :debug)
       (restart-case (enter-debugger condition)
         (abort-test ()
           :report "Give up on the rest of this test.")))
@@ -258,6 +293,7 @@ such as the CONTINUE of a CERROR, resumes the test and records nothing."
     (run 'my-lib/test)           a suite, and its MY-LIB/TEST/... children
     (run 'parse-nested)          one test
     (run '(a b c))               those tests
+    (run '(a \"label\"))         one subtest of a test, and what is around it
     (run :failed)                whatever failed last, this image or not
     (run 'my-lib/test :exclude-tags '(:slow) :reporter :verbose)
 

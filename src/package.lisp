@@ -26,6 +26,10 @@
    #:here #:record-check #:current-test-result
    #:with-expected-failures #:call-with-expected-failures #:check-signals
 
+   ;; subtests
+   #:subtest #:call-with-subtest #:subtest-result #:result-subtests
+   #:result-parent #:result-path #:check-count
+
    ;; checks in other threads
    #:*test-context* #:test-lambda #:unattributed-check
 

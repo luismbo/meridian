@@ -24,6 +24,7 @@
                (:file "report")
                (:file "threads")
                (:file "assertions")
+               (:file "subtest")
                (:file "run")
                (:file "export"))
   :in-order-to ((test-op (test-op "meridian/test"))))
@@ -72,6 +73,6 @@
   :pathname "tests/"
   :serial t
   :components ((:file "threads") (:file "suite") (:file "running") (:file "integrity")
-               (:file "printing") (:file "reproducible")
+               (:file "printing") (:file "reproducible") (:file "subtest")
                (:file "compat"))
   :perform (test-op (o c) (symbol-call :meridian :run-or-error "meridian/test")))

@@ -243,12 +243,42 @@ An explicit suite hierarchy becomes a slash-separated suite name, so stefil's
 `OUTER` picks up its children — the same matching the package hierarchy uses.
 
 Known gaps, by layer: no test dependencies (`:depends-on` is accepted and
-ignored), no deferred compilation (`*default-test-compilation-time*` likewise),
-and a test called from another test records its checks against the caller
-rather than producing a nested child result. `5am:run` returns a meridian
+ignored), and no deferred compilation (`*default-test-compilation-time*`
+likewise). `5am:run` returns a meridian
 `run-result` rather than a list of 5am result objects; `results-status`,
 `explain` and `!` all accept it. Stefil's `defsuite` body and
 `with-captured-lexical-environment` are not implemented.
+
+In fiasco and stefil, a test called from another test is a
+[subtest](#subtests) of it, named after the test and its arguments.
+
+## Subtests
+
+`subtest` gives a part of a test a result of its own, which is most useful in a
+loop: an error, or `skip`, ends only the subtest, so the rest still runs.
+
+```lisp
+(deftest round-trips ()
+  (with-open-database (db)
+    (dolist (row (rows db))
+      (subtest ("row ~a" (id row))
+        (is (equal row (decode (encode row))))))))
+```
+
+The label is a string, a literal format string with arguments, or any other
+form, whose value is printed. Subtests nest, and return the values of their
+body. When one fails, so does its test, and the report says which it was:
+
+```
+---- MY-LIB/TEST::ROUND-TRIPS / row 17 ----
+```
+
+`(run '(round-trips "row 17"))` runs the test, but of its subtests only that
+one. The rest of the test still runs, since the subtest may need it.
+
+Subtests share the test's fixtures, timeout and captured output, and count as
+one test in the summary. In JUnit they are test cases of their own, and in TAP
+subtests.
 
 ## Assertions
 
@@ -342,7 +372,7 @@ a second test of the same name warns, though reloading a file does not.
 Feature-complete against the original plan: core, source locations, output
 capture, exporters, all four compatibility layers, composable fixtures,
 timeouts, rerun-failed and parallel execution. `(asdf:test-system "meridian")`
-runs 130 tests over 277 checks on SBCL in about two seconds, with a clean
+runs 143 tests over 328 checks on SBCL in about two seconds, with a clean
 compile and no dependencies in the core.
 
 Writing the compatibility layers added five things to the public API, which

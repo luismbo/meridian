@@ -71,13 +71,15 @@ own frames at either end where they can be recognised.  Never signals."
       (let* ((inner (position-if (mentions "error-with-backtrace") lines :from-end t))
              (lines (if inner (nthcdr (1+ inner) lines) lines))
              ;; Then comes the hook, or the handler inside RUN-TEST.
-             (lines (if (and lines (funcall (mentions "thread-error-hook" "run-test")
+             (lines (if (and lines (funcall (mentions "thread-error-hook" "run-test"
+                                                      "call-recording-outcome")
                                             (first lines)))
                         (rest lines)
                         lines))
              ;; Whichever of these a compiler left on the stack.
              (outer (position-if (mentions "call-with-fixtures" "call-with-timeout"
-                                           "call-with-capture" "run-test")
+                                           "call-with-capture" "run-test"
+                                           "call-recording-outcome")
                                  lines)))
         (remove "" (if outer (subseq lines 0 outer) lines) :test #'string=)))))
 
