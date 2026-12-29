@@ -350,12 +350,6 @@ CI silently rejects, which is worse than losing them."
                 (format nil "100% %0A~c~c" #\Newline #\Return)))))
 
 (deftest export-results-writes-a-file ()
-  (let ((path (merge-pathnames "meridian-export-test.xml"
-                               (uiop:temporary-directory))))
-    (unwind-protect
-         (progn
-           (meridian:export-results (run-quietly "meridian-fixtures")
-                                    :junit :to path)
-           (is (probe-file path))
-           (is (search "<testsuites" (meridian::file-text path))))
-      (ignore-errors (delete-file path)))))
+  (uiop:with-temporary-file (:pathname path :type "xml")
+    (meridian:export-results (run-quietly "meridian-fixtures") :junit :to path)
+    (is (search "<testsuites" (meridian::file-text path)))))

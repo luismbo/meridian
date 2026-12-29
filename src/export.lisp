@@ -52,9 +52,12 @@ silently rejects."
 
 (defun failure-summary (assertion)
   "One line naming what went wrong, for formats with a message attribute."
-  (format nil "~@[~a: ~]~a was false~@[ at ~a~]"
+  (format nil "~@[~a: ~]~a ~a~@[ at ~a~]"
           (result-description assertion)
           (printed-representation (result-form assertion))
+          (if (eq (result-status assertion) :unexpected-pass)
+              "passed unexpectedly"
+              "was false")
           (location-string (result-location assertion))))
 
 (defun failure-detail (test-result)
@@ -67,15 +70,16 @@ silently rejects."
                (location-string (result-location test-result))
                (result-condition-text test-result)))
     (dolist (assertion (result-assertions test-result))
-      (when (eq (result-status assertion) :failed)
-        (format out "~@[~a~%~]assertion failed~@[ at ~a~]:~%    ~a~%"
+      (when (bad-status-p (result-status assertion))
+        (format out "~@[~a~%~]~a~@[ at ~a~]:~%    ~a~%"
                 (result-description assertion)
+                (assertion-heading assertion)
                 (location-string (result-location assertion))
                 (printed-representation (result-form assertion) :column 4))
         (print-text-table (result-printed-values assertion) out))))))
 
 (defun failed-assertions (test-result)
-  (remove-if-not (lambda (a) (eq (result-status a) :failed))
+  (remove-if-not (lambda (a) (bad-status-p (result-status a)))
                  (result-assertions test-result)))
 
 ;;; ------------------------------------------------------------------
@@ -87,11 +91,15 @@ silently rejects."
     (format stream "<?xml version=\"1.0\" encoding=\"UTF-8\"?>~%")
     (format stream "<testsuites name=\"meridian\" tests=\"~d\" failures=\"~d\" ~
                     errors=\"~d\" skipped=\"~d\" time=\"~,3f\">~%"
-            (length tests) (count-of run :failed) (count-of run :errored)
+            (length tests) (junit-count tests :failed :unexpected-pass)
+            (junit-count tests :errored :timed-out)
             (count-of run :skipped) (result-duration run))
     (dolist (suite (result-suites run))
       (write-junit-suite suite stream))
     (format stream "</testsuites>~%")))
+
+(defun junit-count (tests &rest statuses)
+  (count-if (lambda (test) (member (result-status test) statuses)) tests))
 
 (defun write-junit-suite (suite stream)
   (let ((tests (result-tests suite)))
@@ -99,8 +107,8 @@ silently rejects."
                     errors=\"~d\" skipped=\"~d\" time=\"~,3f\" timestamp=\"~a\">~%"
             (xml-escape (result-name suite))
             (length tests)
-            (count :failed tests :key #'result-status)
-            (count :errored tests :key #'result-status)
+            (junit-count tests :failed :unexpected-pass)
+            (junit-count tests :errored :timed-out)
             (count :skipped tests :key #'result-status)
             (result-duration suite)
             (iso-8601 (result-start-time suite)))
@@ -123,9 +131,10 @@ silently rejects."
       (t
        (format stream ">~%")
        (case status
-         (:failed
-          (format stream "      <failure message=\"~a\" type=\"assertion-failed\">~a</failure>~%"
+         ((:failed :unexpected-pass)
+          (format stream "      <failure message=\"~a\" type=\"~a\">~a</failure>~%"
                   (xml-escape (failure-summary (first (failed-assertions test))))
+                  (if (eq status :failed) "assertion-failed" "unexpected-pass")
                   (xml-escape body)))
          ((:errored :timed-out)
           (format stream "      <error message=\"~a\" type=\"~a\">~a</error>~%"

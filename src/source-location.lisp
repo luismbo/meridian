@@ -72,18 +72,41 @@
      nil rt)
     rt))
 
+(defun read-without-evaluating (unknown)
+  "A reader function for #. that never evaluates anything but a variable, since
+that could do anything.  What it cannot read is replaced by an atom, and
+UNKNOWN is called with its offset."
+  (lambda (stream sub-character argument)
+    (declare (ignore sub-character argument))
+    (let* ((start (file-position stream))
+           (form (read stream t nil t)))
+      (cond (*read-suppress* nil)
+            ((or (keywordp form) (not (typep form '(or symbol cons)))) form)
+            ((and (symbolp form) (boundp form) (plain-data-p (symbol-value form)))
+             (symbol-value form))
+            (t (funcall unknown start)
+               ;; Not a symbol, which #+ would accept as a feature.
+               0)))))
+
 (defun read-toplevel-form (text n package-name)
   "Read the Nth (0-based) toplevel form of TEXT.
-Returns (values form offset-table)."
+Returns (values form offset-table exact-end).  Past the offset EXACT-END, if
+there is one, form numbers are unreliable, because the form has a #. that might
+stand for any number of conses."
   (with-input-from-string (stream text)
     (let* ((table (make-hash-table :test 'eq))
            (*readtable* (recording-readtable table))
            (*package* (or (find-package (or package-name :cl-user))
                           (find-package :cl-user)))
-           ;; Never re-run #. at failure-report time.
-           (*read-eval* nil))
+           (*read-eval* nil)
+           (exact-end nil))
+      (set-dispatch-macro-character
+       #\# #\. (read-without-evaluating
+                (lambda (offset) (unless exact-end (setf exact-end offset)))))
       (dotimes (i n) (read stream))
-      (values (read stream) table))))
+      (setf exact-end nil)
+      (let ((form (read stream)))
+        (values form table exact-end)))))
 
 #+sbcl
 (defun subform-by-number (form number)
@@ -139,10 +162,14 @@ Never signals: an unresolvable location is still a usable one."
         (when (and namestring toplevel)
           (let ((text (file-text namestring)))
             (when text
-              (multiple-value-bind (form table)
+              (multiple-value-bind (form table exact-end)
                   (read-toplevel-form text toplevel (location-package-name location))
                 (let* ((target (or (and number (subform-by-number form number)) form))
-                       (offset (or (gethash target table) (gethash form table))))
+                       (exact (gethash target table))
+                       (offset (if (and exact
+                                        (or (null exact-end) (< exact exact-end)))
+                                   exact
+                                   (gethash form table))))
                   (when offset
                     (multiple-value-bind (line column) (line-and-column text offset)
                       (setf (location-line location) line

@@ -84,6 +84,11 @@ were kept, which RESULT-BACKTRACE has too.")
               (if more (subseq frames 0 length) frames)
               more))))
 
+(defun assertion-heading (assertion)
+  (if (eq (result-status assertion) :unexpected-pass)
+      "unexpected pass"
+      "assertion failed"))
+
 (defun print-failure-detail (test-result stream)
   (format stream "~&---- ~a ----~%" (qualified-name test-result))
   (let ((*package* (suite-package (result-suite-name test-result))))
@@ -97,9 +102,10 @@ were kept, which RESULT-BACKTRACE has too.")
         (terpri stream)))
     ;; Also for an error: what failed before it is often the reason for it.
     (dolist (assertion (result-assertions test-result))
-      (when (eq (result-status assertion) :failed)
-        (format stream "~@[~a~2%~]assertion failed~@[ at ~a~]:~2%    ~a~%"
+      (when (bad-status-p (result-status assertion))
+        (format stream "~@[~a~2%~]~a~@[ at ~a~]:~2%    ~a~%"
                 (result-description assertion)
+                (assertion-heading assertion)
                 (location-string (result-location assertion))
                 (printed-representation (result-form assertion) :column 4))
         (print-text-table (result-printed-values assertion) stream)
@@ -118,14 +124,16 @@ Exported because it is what a custom reporter's END-RUN usually wants."
          (errored (count-of run :errored))
          (skipped (count-of run :skipped)))
     (format stream "~&test result: ~a. ~d passed; ~d failed; ~d errored; ~
-                    ~d skipped~@[; ~d timed out~]~@[; ~d expected failure~:p~]; ~
+                    ~d skipped~@[; ~d timed out~]~@[; ~d expected failure~:p~]~
+                    ~@[; ~d unexpected pass~:*~[~;~:;es~]~]; ~
                     finished in ~,3fs~%"
             (if (passed-p run) "ok" "FAILED")
             (count-of run :passed) failed errored skipped
             (plusp-or-nil (count-of run :timed-out))
             (plusp-or-nil (count-of run :expected-failure))
+            (plusp-or-nil (count-of run :unexpected-pass))
             (result-duration run))
-    (format stream "~&~d check~:p in ~d test~:p~@[ · rerun this ordering with :seed ~d~]~%"
+    (format stream "~&~d check~:p in ~d test~:p~@[ · rerun with :seed ~d~]~%"
             (reduce #'+ tests :key (lambda (r) (length (result-assertions r)))
                               :initial-value 0)
             (length tests)

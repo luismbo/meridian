@@ -24,7 +24,7 @@
 
    ;; the assertion protocol (for compatibility layers)
    #:here #:record-check #:current-test-result
-   #:with-expected-failures
+   #:with-expected-failures #:call-with-expected-failures #:check-signals
 
    ;; checks in other threads
    #:*test-context* #:test-lambda #:unattributed-check

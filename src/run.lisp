@@ -8,7 +8,8 @@ show up as failures instead of hiding.  Tests are shuffled within each suite
 and the suite order is shuffled too, which keeps per-suite output legible.")
 
 (defvar *seed* nil
-  "Fix the shuffle seed.  NIL picks a fresh one and prints it.")
+  "Fix the seed for shuffling and for RANDOM.  NIL picks a fresh one and prints
+it.")
 
 (defvar *jobs* 1
   "How many tests to run at once within a suite.  Above 1 requires the
@@ -76,6 +77,23 @@ state file."
       (setf state (logxor state (ash state -7)))
       (setf state (logand (logxor state (ash state 17)) #xFFFFFFFFFFFFFFFF))
       (mod state limit))))
+
+(defun test-random-state (result)
+  "The *RANDOM-STATE* for a test: it depends on the seed of the run and on the
+test's name, but not on what ran before, so running it alone changes nothing."
+  (let* ((run (and *test-context* (context-run *test-context*)))
+         (seed (and run (result-seed run)))
+         (name (result-name result))
+         ;; FNV-1a, since SXHASH differs between Lisps.
+         (hash #xCBF29CE484222325))
+    (when seed
+      (loop for character across (format nil "~a::~a" (result-suite-name result)
+                                         (if (symbolp name)
+                                             (symbol-name name)
+                                             (princ-to-string name)))
+            do (setf hash (ldb (byte 64 0) (* (logxor hash (char-code character))
+                                              #x100000001B3))))
+      (seeded-random-state (logxor hash (ldb (byte 64 0) seed))))))
 
 (defun fresh-seed ()
   (random (expt 2 48) (make-random-state t)))
@@ -152,7 +170,8 @@ threads at once."
     (with-result-lock
       (push (cons result (current-test-result)) *active-results*))
     (unwind-protect
-     (let ((*test-context* (make-test-context :result result))
+     (let ((*random-state* (or (test-random-state result) *random-state*))
+           (*test-context* (make-test-context :result result))
            (*in-test-thread* t)
            (*running-tests* (cons (test-name test) *running-tests*)))
       (catch 'abort-test
@@ -274,7 +293,7 @@ anything else."
          (*on-failure* (if (and (> jobs 1) *parallel-map*) :continue on-failure))
          (run (make-instance 'run-result
                              :name "meridian"
-                             :seed (and shuffle seed)
+                             :seed seed
                              :start-time (get-universal-time)))
          (groups (group-by-suite tests)))
     (setf (result-planned run) (length tests))

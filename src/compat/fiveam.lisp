@@ -143,8 +143,17 @@
                          `(meridian:is (,predicate ,(first clause) ,(second clause)))
                          `(meridian:is (,predicate ,(first clause)))))))
 
-(defmacro signals (condition &body body) `(meridian:signals ,condition ,@body))
-(defmacro finishes (&body body)          `(meridian:finishes ,@body))
+(defmacro signals (condition-spec &body body)
+  "CONDITION-SPEC is a condition type or (type [reason-control reason-args*])."
+  (destructuring-bind (type &optional reason &rest arguments)
+      (if (listp condition-spec) condition-spec (list condition-spec))
+    `(meridian:check-signals ',type (lambda () (block nil ,@body))
+                             '(signals ,condition-spec ,@body)
+                             (meridian:here)
+                             :description ,reason
+                             :arguments (list ,@arguments))))
+
+(defmacro finishes (&body body) `(meridian:finishes ,@body))
 
 (defun pass (&optional format &rest arguments)
   (apply #'meridian:pass format arguments))

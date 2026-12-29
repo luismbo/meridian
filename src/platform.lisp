@@ -153,3 +153,50 @@ debugger works even though there may be no terminal."
         for package = (find-package name)
         for symbol = (and package (find-symbol "*EMACS-CONNECTION*" package))
         thereis (and symbol (boundp symbol) (symbol-value symbol) t)))
+
+;;; ------------------------------------------------------------------
+;;; Random numbers
+
+(defun seeded-random-state (seed)
+  "A RANDOM-STATE that depends only on SEED, an integer below 2^64, or NIL if
+there is no way to make one.  The same seed gives other numbers on other Lisps."
+  (let ((state (ignore-errors (%seeded-random-state (scramble seed)))))
+    (when (typep state 'random-state)
+      ;; Some generators take a few steps to get going.
+      (loop repeat 20 do (random 1000 state))
+      state)))
+
+(defun scramble (seed)
+  "Another 64-bit integer, very different for similar SEEDs (SplitMix64)."
+  (flet ((mix (x shift factor)
+           (ldb (byte 64 0) (* (logxor x (ash x (- shift))) factor))))
+    (let ((x (mix (mix (ldb (byte 64 0) (+ seed #x9E3779B97F4A7C15))
+                       30 #xBF58476D1CE4E5B9)
+                  27 #x94D049BB133111EB)))
+      (logxor x (ash x -31)))))
+
+(defun %seeded-random-state (seed)
+  (flet ((bits (position) (1+ (ldb (byte 16 position) seed)))
+         (folded () (logxor (ldb (byte 32 0) seed) (ldb (byte 32 32) seed))))
+    (declare (ignorable #'bits #'folded))
+    #+sbcl (sb-ext:seed-random-state (folded))
+    #+ccl (ccl::initialize-mrg31k3p-state (bits 0) (bits 16) (bits 32) (bits 48)
+                                          1 1)
+    #+ecl (make-random-state (folded))
+    #+abcl (let ((state (make-random-state t))
+                 (field (java:jcall "getDeclaredField"
+                                    (java:jclass "org.armedbear.lisp.RandomState")
+                                    "random")))
+             (java:jcall "setAccessible" field java:+true+)
+             (java:jcall "setSeed" (java:jcall "get" field state) (folded))
+             state)
+    ;; These two have no function for it, but can read what they print.
+    #+clisp (read-in-standard-syntax "#S(RANDOM-STATE #*~64,'0b)" seed)
+    #+miser (read-in-standard-syntax "#S(RANDOM-STATE :A ~d :B ~d :C ~d :D ~d)"
+                                     (bits 0) (bits 16) (bits 32) (bits 48))
+    #-(or sbcl ccl ecl abcl clisp miser) nil))
+
+#+(or clisp miser)
+(defun read-in-standard-syntax (control &rest arguments)
+  (with-standard-io-syntax
+    (read-from-string (apply #'format nil control arguments))))

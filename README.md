@@ -44,7 +44,7 @@ assertion failed at tests/parser.lisp:16:5:
   (SECOND X) => (B . C)
 
 test result: FAILED. 1 passed; 1 failed; 0 errored; 0 skipped; finished in 0.001s
-3 checks in 2 tests · rerun this ordering with :seed 8419230576
+3 checks in 2 tests · rerun with :seed 8419230576
 ```
 
 `parse-empty` passed, so nothing it printed was shown. `parse-nested`
@@ -59,7 +59,8 @@ mechanism is `(sb-c:source-location)` emitted *into* the macroexpansion —
 inside a macro's body it would capture the macro's own definition site —
 giving a subform-precise form number, which `sb-di:form-number-translations`
 walks back to the exact subform. Resolution is lazy: a passing run never
-reads a source file. Other implementations fall back to the file and the
+reads a source file. If a `#.` in the same toplevel form comes first, only
+the line of that toplevel form is known, unless it just names a variable. Other implementations fall back to the file and the
 test's definition line.
 
 **Output captured per test.** `*standard-output*`, `*error-output*` and
@@ -93,6 +94,12 @@ tests. Pass `:function t`, or bind `*define-test-functions*`, to opt in.
 suite order is shuffled too. The seed is a plain integer from a built-in
 xorshift generator rather than a `*random-state*`, so it can be printed
 in a CI log and replayed anywhere: `(run "my-lib/test" :seed 8419230576)`.
+
+**Reproducible random numbers.** Each test gets its own `*random-state*`,
+derived from the seed and the test's name, so the same seed makes `random`
+return the same numbers again, whichever other tests run. That covers the
+generators of `for-all` as well. It does not cover threads the test creates,
+and the numbers differ between Lisps.
 
 ## Running
 
@@ -248,6 +255,11 @@ rather than producing a nested child result. `5am:run` returns a meridian
 `is`, `is-not`, `is-true`, `is-false`, `is-values`, `signals`,
 `not-signals`, `finishes`, `pass`, `fail`, `skip`.
 
+Checks that fail inside `with-expected-failures` do not fail the test. If none
+fails, the test is an `:unexpected-pass`, which does fail the run: whatever was
+broken seems to be fixed. The compatibility layers do not go that far, as the
+frameworks they stand for do not.
+
 `is` instruments the asserted form: for `(f a b)` where `f` is a
 function, each argument is evaluated into a variable so a failure can
 report what it actually was. Macros and special operators are left alone.
@@ -330,7 +342,7 @@ a second test of the same name warns, though reloading a file does not.
 Feature-complete against the original plan: core, source locations, output
 capture, exporters, all four compatibility layers, composable fixtures,
 timeouts, rerun-failed and parallel execution. `(asdf:test-system "meridian")`
-runs 121 tests over 253 checks on SBCL in about two seconds, with a clean
+runs 130 tests over 277 checks on SBCL in about two seconds, with a clean
 compile and no dependencies in the core.
 
 Writing the compatibility layers added five things to the public API, which

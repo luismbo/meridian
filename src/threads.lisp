@@ -10,6 +10,8 @@
 (defclass test-context ()
   ((run             :initarg :run             :initform nil :reader context-run)
    (result          :initarg :result          :initform nil :reader context-result)
+   ;; One cell for each WITH-EXPECTED-FAILURES we are in.  Its CAR becomes
+   ;; true when a check has failed.
    (expect-failures :initarg :expect-failures :initform nil
                     :reader context-expect-failures)
    ;; :ON-FAILURE as the run resolved it, because neither the variable nor
@@ -184,8 +186,12 @@ thread other than the test's own, and an error to signal if it has no owner."
            (push assertion (result-assertions result))
            (case (result-status assertion)
              (:failed
-              (unless (bad-status-p (result-status result))
+              (when (member (result-status result)
+                            '(:passed :expected-failure :unexpected-pass))
                 (setf (result-status result) :failed)))
+             (:unexpected-pass
+              (when (member (result-status result) '(:passed :expected-failure))
+                (setf (result-status result) :unexpected-pass)))
              (:expected-failure
               (when (eq (result-status result) :passed)
                 (setf (result-status result) :expected-failure)))))

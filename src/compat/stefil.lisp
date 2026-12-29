@@ -72,11 +72,11 @@
 (defmacro finishes (&body body)         `(meridian:finishes ,@body))
 
 (defmacro with-expected-failures (&body body)
-  `(meridian:with-expected-failures ,@body))
+  `(meridian:call-with-expected-failures (lambda () ,@body) :strict nil))
 
 (defmacro with-expected-failures* (condition &body body)
   `(if ,condition
-       (meridian:with-expected-failures ,@body)
+       (meridian:call-with-expected-failures (lambda () ,@body) :strict nil)
        (progn ,@body)))
 
 ;;; Fixtures.  Stefil's are syntactic: the fixture body names where the test

@@ -66,7 +66,7 @@
 (defmacro skip-unless (condition) `(unless ,condition (skip)))
 
 (defmacro with-expected-failures (&body body)
-  `(meridian:with-expected-failures ,@body))
+  `(meridian:call-with-expected-failures (lambda () ,@body) :strict nil))
 
 ;;; Running
 

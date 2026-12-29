@@ -45,6 +45,8 @@ straight into it."
                                         (t :failed))
                           :description (when description
                                          (apply #'format nil description arguments)))))
+    (dolist (cell expected)
+      (setf (car cell) t))
     (multiple-value-bind (foreign problem) (attach-check assertion)
       (when *current-reporter*
         (call-serialized (lambda () (report-check *current-reporter* assertion))))
@@ -61,12 +63,40 @@ straight into it."
 
 (defmacro with-expected-failures (&body body)
   "Checks that fail in BODY are recorded :EXPECTED-FAILURE, which is not a
-status that fails a build."
-  `(call-with-expected-failures (lambda () ,@body)))
+status that fails a build.  If BODY returns and none has failed, that is an
+:UNEXPECTED-PASS, which does: whatever was broken must have been fixed."
+  `(call-with-expected-failures (lambda () ,@body)
+                                :form '(with-expected-failures ,@body)
+                                :location (here)))
 
-(defun call-with-expected-failures (thunk)
-  (let ((*test-context* (make-test-context :expect-failures t)))
-    (funcall thunk)))
+(defun call-with-expected-failures (thunk &key (strict t) location
+                                            (form '(call-with-expected-failures)))
+  "What WITH-EXPECTED-FAILURES does, except that no failure is fine too unless
+STRICT."
+  (let ((cell (list nil)))
+    (multiple-value-prog1
+        (let ((*test-context*
+                (make-test-context
+                 :expect-failures
+                 (cons cell (and *test-context*
+                                 (context-expect-failures *test-context*))))))
+          (funcall thunk))
+      (when (and strict (not (car cell)))
+        (note-unexpected-pass form location)))))
+
+(defun note-unexpected-pass (form location)
+  (let ((assertion (make-instance 'assertion-result
+                                  :name form
+                                  :form form
+                                  :location location
+                                  :status :unexpected-pass
+                                  :description "Expected a check to fail, but none did.")))
+    (multiple-value-bind (foreign problem) (attach-check assertion)
+      (declare (ignore foreign))
+      (when *current-reporter*
+        (call-serialized (lambda () (report-check *current-reporter* assertion))))
+      (when problem
+        (error problem)))))
 
 (defun enter-debugger (condition)
   "Invoke the debugger with the real output streams.
@@ -180,15 +210,17 @@ what each of its arguments evaluated to."
 
 (defmacro signals (condition-type &body body)
   "Assert that BODY signals a condition of type CONDITION-TYPE."
-  `(%signals ',condition-type (lambda () ,@body)
-             '(signals ,condition-type ,@body) (here) nil))
+  `(check-signals ',condition-type (lambda () ,@body)
+                  '(signals ,condition-type ,@body) (here)))
 
 (defmacro not-signals (condition-type &body body)
   "Assert that BODY does not signal a condition of type CONDITION-TYPE."
-  `(%signals ',condition-type (lambda () ,@body)
-             '(not-signals ,condition-type ,@body) (here) t))
+  `(check-signals ',condition-type (lambda () ,@body)
+                  '(not-signals ,condition-type ,@body) (here) :negated t))
 
-(defun %signals (type thunk form location negated)
+(defun check-signals (type thunk form location &key negated description arguments)
+  "What SIGNALS does, for compatibility layers.  DESCRIPTION and ARGUMENTS are
+as for RECORD-CHECK."
   (let ((matched nil)
         (signalled nil))
     (block done
@@ -208,7 +240,7 @@ what each of its arguments evaluated to."
                   form location
                   (list (cons (if negated :must-not-signal :expected) type)
                         (cons :signalled (if signalled (type-of signalled) :nothing)))
-                  nil nil)))
+                  description arguments)))
 
 (defmacro finishes (&body body)
   "Assert that BODY returns without signalling a serious condition."

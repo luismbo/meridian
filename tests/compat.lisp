@@ -21,6 +21,7 @@
 (deftest passes () (is (= 1 1)))
 (deftest fails () (is (eq :a :b)))
 (deftest expected () (with-expected-failures (is (= 1 2))))
+(deftest expected-in-vain () (with-expected-failures (is (= 1 1))))
 (deftest skipped () (skip-unless nil) (is nil))
 (deftest parameterised (n &optional (m 1)) (is (= n m)))
 
@@ -74,6 +75,11 @@
 (test mc-guarded
   (for-all ((x (gen-integer :min -10 :max 10) (plusp x)))
     (is (plusp x))))
+
+(test mc-signals
+  (signals error (error "one"))
+  (signals (error "wanted ~d error" 1) (error "one"))
+  (signals (error "wanted ~d error" 1) :none))
 
 ;;; ------------------------------------------------------------------
 ;;; IN-SUITE and DEF-SUITE* set a global, exactly as they do in the
@@ -167,7 +173,7 @@ defined as a function and left out of the registry."
 
 (deftest fiasco-run-package-tests-takes-a-package ()
   (let ((run (quietly (fiasco:run-package-tests :package :mc-fiasco))))
-    (is (= 4 (length (meridian:all-test-results run))))))
+    (is (= 5 (length (meridian:all-test-results run))))))
 
 ;;; --------------------------------------------------------------- stefil
 
@@ -217,6 +223,16 @@ closures, 5am's are not, and the two layers differ accordingly."
 (deftest 5am-for-all-guards-discard-trials ()
   (let ((fiveam:*num-trials* 20))
     (is (meridian:passed-p (quietly (5am:run '(mc-5am::mc-guarded)))))))
+
+(deftest 5am-signals-takes-a-reason ()
+  (let* ((run (quietly (5am:run '(mc-5am::mc-signals))))
+         (checks (meridian:result-assertions (first (meridian:all-test-results run)))))
+    (is (equal '(:passed :passed :failed) (mapcar #'meridian:result-status checks)))
+    (is (string= "wanted 1 error" (meridian:result-description (third checks))))))
+
+(deftest layers-tolerate-an-expected-failure-that-passes ()
+  "The frameworks they stand for do."
+  (is (meridian:passed-p (quietly (meridian:run '(mc-fiasco::expected-in-vain))))))
 
 (deftest 5am-generators-produce-their-types ()
   (is (integerp (funcall (5am:gen-integer :min 0 :max 5))))
