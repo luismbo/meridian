@@ -36,6 +36,10 @@ straight into it."
                           :form form
                           :location location
                           :values values
+                          ;; Now, before anything can change them.
+                          :printed-values (unless passed
+                                            (let ((*package* (owner-package)))
+                                              (print-values values)))
                           :status (cond (passed :passed)
                                         (expected :expected-failure)
                                         (t :failed))

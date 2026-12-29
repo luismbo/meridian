@@ -52,9 +52,9 @@ silently rejects."
 
 (defun failure-summary (assertion)
   "One line naming what went wrong, for formats with a message attribute."
-  (format nil "~@[~a: ~]~s was false~@[ at ~a~]"
+  (format nil "~@[~a: ~]~a was false~@[ at ~a~]"
           (result-description assertion)
-          (result-form assertion)
+          (printed-representation (result-form assertion))
           (location-string (result-location assertion))))
 
 (defun failure-detail (test-result)
@@ -65,14 +65,14 @@ silently rejects."
        (format out "unhandled ~a~@[ at ~a~]:~%~a~%"
                (type-of (result-condition test-result))
                (location-string (result-location test-result))
-               (result-condition test-result)))
+               (result-condition-text test-result)))
     (dolist (assertion (result-assertions test-result))
       (when (eq (result-status assertion) :failed)
-        (format out "~@[~a~%~]assertion failed~@[ at ~a~]:~%    ~s~%"
+        (format out "~@[~a~%~]assertion failed~@[ at ~a~]:~%    ~a~%"
                 (result-description assertion)
                 (location-string (result-location assertion))
-                (result-form assertion))
-        (print-value-table (result-values assertion) out))))))
+                (printed-representation (result-form assertion) :column 4))
+        (print-text-table (result-printed-values assertion) out))))))
 
 (defun failed-assertions (test-result)
   (remove-if-not (lambda (a) (eq (result-status a) :failed))
@@ -129,7 +129,7 @@ silently rejects."
                   (xml-escape body)))
          ((:errored :timed-out)
           (format stream "      <error message=\"~a\" type=\"~a\">~a</error>~%"
-                  (xml-escape (princ-to-string (result-condition test)))
+                  (xml-escape (result-condition-text test))
                   (xml-escape (type-of (result-condition test)))
                   (xml-escape body)))
          (:skipped
@@ -225,14 +225,17 @@ and so must the percent sign that introduces an escape."
                (t (write-char character out))))))
 
 ;;; ------------------------------------------------------------------
-;;; S-expressions -- the tree, readably, for your own tooling.
+;;; S-expressions -- the tree, for your own tooling.  Names, forms and values
+;;; are strings, so that READ works without the packages, and whatever the
+;;; values are.
 
 (defmethod write-results (run (format (eql :sexp)) stream)
-  (let ((*print-readably* nil)
-        (*print-circle* t)
-        (*print-pretty* t))
-    (prin1 (result-sexp run) stream)
-    (terpri stream)))
+  (let ((sexp (result-sexp run)))
+    (with-standard-io-syntax
+      (let ((*print-readably* nil)
+            (*print-pretty* t))
+        (prin1 sexp stream)
+        (terpri stream)))))
 
 (defgeneric result-sexp (result))
 
@@ -250,25 +253,29 @@ and so must the percent sign that introduces an escape."
                :tests (mapcar #'result-sexp (result-tests suite))))
 
 (defmethod result-sexp ((test test-result))
-  (list* :test :name (result-name test)
-               :status (result-status test)
-               :duration (result-duration test)
-               (append
-                (when (result-captured-output test)
-                  (list :stdout (result-captured-output test)))
-                (when (result-captured-error test)
-                  (list :stderr (result-captured-error test)))
-                (when (result-condition test)
-                  (list :condition (princ-to-string (result-condition test))))
-                (when (result-backtrace test)
-                  (list :backtrace (result-backtrace test)))
-                (list :checks (mapcar #'result-sexp (result-assertions test))))))
+  (let ((*package* (suite-package (result-suite-name test))))
+    (list* :test :name (printed-representation (result-name test))
+                 :status (result-status test)
+                 :duration (result-duration test)
+                 (append
+                  (when (result-captured-output test)
+                    (list :stdout (result-captured-output test)))
+                  (when (result-captured-error test)
+                    (list :stderr (result-captured-error test)))
+                  (when (result-condition test)
+                    (list :condition (result-condition-text test)))
+                  (when (result-backtrace test)
+                    (list :backtrace (result-backtrace test)))
+                  (list :checks (mapcar #'result-sexp (result-assertions test)))))))
 
 (defmethod result-sexp ((assertion assertion-result))
   (let ((location (resolve-location (result-location assertion))))
     (list :check :status (result-status assertion)
-                 :form (result-form assertion)
-                 :file (and location (location-file location))
+                 :form (printed-representation (result-form assertion))
+                 :file (and location (location-file location)
+                            (namestring (location-file location)))
                  :line (and location (location-line location))
                  :column (and location (location-column location))
-                 :values (result-values assertion))))
+                 ;; Those of a check that passed may have changed since.
+                 :values (unless (eq (result-status assertion) :passed)
+                           (result-printed-values assertion)))))

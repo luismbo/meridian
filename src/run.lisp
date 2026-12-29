@@ -201,7 +201,8 @@ threads at once."
   "Record an unhandled error in the test's own thread, after offering it to the
 debugger if :ON-FAILURE says so.  Taking a restart there other than ABORT-TEST,
 such as the CONTINUE of a CERROR, resumes the test and records nothing."
-  (let ((backtrace
+  (let ((text (condition-text condition))
+        (backtrace
           ;; No room for that when the stack or the heap has run out.
           (unless (typep condition 'storage-condition)
             (backtrace-lines))))
@@ -209,7 +210,7 @@ such as the CONTINUE of a CERROR, resumes the test and records nothing."
       (restart-case (enter-debugger condition)
         (abort-test ()
           :report "Give up on the rest of this test.")))
-    (record-error result condition backtrace)))
+    (record-error result condition text backtrace)))
 
 (defun run-suite (suite-result tests jobs)
   (call-serialized (lambda () (begin-suite *current-reporter* suite-result)))

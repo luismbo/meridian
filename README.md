@@ -73,6 +73,13 @@ is captured.
 Reporters consume it incrementally while the run happens; exporters
 consume the finished tree.
 
+**Reports show what the check saw.** The values of a failed check are
+printed when it fails, as is the message of an error, so changing an object
+later does not change the report. Objects that are circular, or whose
+`print-object` signals an error, do not break it either. Each value is cut
+off after `*printed-length*` characters. `result-values` still has the
+objects themselves, and `result-printed-values` the text.
+
 **A suite is a package.** A `deftest` in `MY-LIB/TEST` belongs to suite
 `MY-LIB/TEST`, with no `in-suite` bookkeeping. `MY-LIB/TEST/PARSER` is
 selected as its child, so the package-inferred-system naming convention
@@ -128,7 +135,8 @@ Otherwise an error is recorded with its backtrace, of which the report shows
 `:junit` (Surefire dialect, with `classname` set to the suite and
 `system-out`/`system-err` from the capture buffers), `:tap` (TAP 14),
 `:github` (Actions annotations, which put failures on the PR diff),
-`:sexp` (the tree, readable back with `read`).
+`:sexp` (the tree, readable back with
+`read` in any Lisp image, since names, forms and values are strings).
 
 Adding a format is one `write-results` method on a finished tree; it
 needs no change to the runner or the reporters.
@@ -322,7 +330,7 @@ a second test of the same name warns, though reloading a file does not.
 Feature-complete against the original plan: core, source locations, output
 capture, exporters, all four compatibility layers, composable fixtures,
 timeouts, rerun-failed and parallel execution. `(asdf:test-system "meridian")`
-runs 113 tests over 235 checks on SBCL in about two seconds, with a clean
+runs 121 tests over 253 checks on SBCL in about two seconds, with a clean
 compile and no dependencies in the core.
 
 Writing the compatibility layers added five things to the public API, which

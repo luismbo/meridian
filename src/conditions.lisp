@@ -18,10 +18,10 @@ code under test are what SERIOUS-CONDITION is for."))
 (define-condition assertion-failed (test-failure) ()
   (:report
    (lambda (c stream)
-     (format stream "~@[~a~2%~]Assertion failed~@[ at ~a~]:~2%    ~s~%"
+     (format stream "~@[~a~2%~]Assertion failed~@[ at ~a~]:~2%    ~a~%"
              (failure-description c)
              (location-string (failure-location c))
-             (failure-form c))
+             (printed-representation (failure-form c) :column 4))
      (print-value-table (failure-values c) stream))))
 
 ;;; Signalled by SKIP.  An error, so that it unwinds the test, and handled

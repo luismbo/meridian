@@ -46,6 +46,7 @@
    #:result-name #:result-status #:result-duration #:result-children
    #:result-assertions #:result-condition #:result-backtrace #:result-location #:result-form
    #:result-captured-output #:result-captured-error #:result-values
+   #:result-printed-values #:result-condition-text
    #:result-description #:result-seed #:result-start-time
    #:result-suite-name #:result-tests #:result-suites
    #:count-of #:passed-p #:all-test-results #:result-planned #:bad-status-p
@@ -58,7 +59,8 @@
    ;; toolkit for writing a reporter
    #:print-report #:print-failure-detail #:print-captured
    #:print-backtrace #:*backtrace-length*
-   #:print-value-table #:qualified-name #:status-character #:suite-package
+   #:print-value-table #:printed-representation #:*printed-length*
+   #:qualified-name #:status-character #:suite-package
 
    ;; export
    #:export-results #:write-results #:result-sexp

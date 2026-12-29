@@ -81,6 +81,18 @@ A test waiting on a nested run is not a candidate."
     (when (and leaves (null (rest leaves)))
       (car (first leaves)))))
 
+(defun owner-package ()
+  "The package to print in on behalf of the test that is running."
+  (let ((owner (with-result-lock (values (find-owner)))))
+    (if owner (suite-package (result-suite-name owner)) *package*)))
+
+(defun condition-text (condition)
+  "The message of CONDITION, to be recorded with it.  NIL leaves it for later."
+  ;; There may be no room to print it when the stack or the heap has run out.
+  (unless (typep condition 'storage-condition)
+    (let ((*package* (owner-package)))
+      (printed-representation condition :escape nil))))
+
 (defun find-owner ()
   "Returns (values test-result late-p run).  TEST-RESULT is NIL when unknown.
 LATE-P means it is known but has finished; RUN is then the run it was in."
@@ -108,14 +120,15 @@ LATE-P means it is known but has finished; RUN is then the run it was in."
                        thread's function with TEST-LAMBDA, or bind ~
                        *TEST-CONTEXT* in the thread.~;~:*A check was made for ~a ~
                        after that test had finished.  Join the thread before ~
-                       the test returns.~]~2%    ~s~@[ at ~a~]"
-               test form (location-string location))))))
+                       the test returns.~]~2%    ~a~@[ at ~a~]"
+               test (printed-representation form :column 4)
+               (location-string location))))))
 
 (defstruct (orphan (:constructor make-orphan (run condition &key assertion backtrace
-                                                              location)))
+                                                              text location)))
   "A check, or if ASSERTION is NIL an error, that belongs to no running test.
 RUN is NIL when that is unknown too."
-  run condition assertion backtrace location)
+  run condition assertion backtrace text location)
 
 (defvar *orphans* '() "Most recent first.  Global on purpose: never bind it.")
 
@@ -141,6 +154,7 @@ for each error.  Being ordinary results, every reporter and exporter shows them.
                                           :location (orphan-location orphan)
                                           :start-time (get-universal-time))))
                (setf (result-condition result) (orphan-condition orphan)
+                     (result-condition-text result) (orphan-text orphan)
                      (result-backtrace result) (orphan-backtrace orphan)
                      (result-assertions result) assertions)
                result)))
@@ -195,25 +209,27 @@ thread other than the test's own, and an error to signal if it has no owner."
 ;;; ------------------------------------------------------------------
 ;;; Errors.
 
-(defun record-error (result condition backtrace)
+(defun record-error (result condition text backtrace)
   "Mark RESULT as :ERRORED by CONDITION.  The first error wins: when a thread
 dies, the failure to join it is a consequence and not the cause."
   (with-result-lock
     (unless (eq (result-status result) :errored)
       (setf (result-status result) :errored
             (result-condition result) condition
+            (result-condition-text result) text
             (result-backtrace result) backtrace))))
 
-(defun attach-error (condition backtrace)
+(defun attach-error (condition text backtrace)
   "File an unhandled error in a foreign thread.  Returns true on success."
   (with-result-lock
     (multiple-value-bind (result late run) (find-owner)
       (cond ((and result (not late))
-             (record-error result condition backtrace)
+             (record-error result condition text backtrace)
              t)
             ((if run (member run *runs-in-progress*) *runs-in-progress*)
              (push (make-orphan run condition
                                 :backtrace backtrace
+                                :text text
                                 :location (and result (result-location result)))
                    *orphans*)
              t)))))
@@ -235,7 +251,8 @@ Returns if it should do so.  Otherwise records it and ends the thread."
              (or (current-test-result)
                  (not (or *someone-watching* (main-thread-p)))))
     (when (and (or (typep condition 'unattributed-check) ; recorded already
-                   (attach-error condition (backtrace-lines)))
+                   (attach-error condition (condition-text condition)
+                                 (backtrace-lines)))
                (not (and *test-context*
                          (eq (context-on-failure *test-context*) :debug)))
                (find-restart 'abort))

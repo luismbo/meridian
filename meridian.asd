@@ -10,6 +10,7 @@
   :serial t
   :components ((:file "package")
                (:file "platform")
+               (:file "printing")
                (:file "conditions")
                (:file "source-location")
                (:file "results")
@@ -71,5 +72,5 @@
   :pathname "tests/"
   :serial t
   :components ((:file "threads") (:file "suite") (:file "running") (:file "integrity")
-               (:file "compat"))
+               (:file "printing") (:file "compat"))
   :perform (test-op (o c) (symbol-call :meridian :run-or-error "meridian/test")))

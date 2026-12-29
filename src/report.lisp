@@ -23,14 +23,6 @@ CALL-SERIALIZED, so parallel progress output does not interleave.")
       (funcall *report-lock-function* thunk)
       (funcall thunk)))
 
-(defun print-value-table (values stream)
-  (when values
-    (let* ((labels (mapcar (lambda (entry) (prin1-to-string (car entry))) values))
-           (width (reduce #'max labels :key #'length :initial-value 0)))
-      (loop for label in labels
-            for (nil . value) in values
-            do (format stream "  ~va => ~s~%" width label value)))))
-
 (defun status-character (status)
   (ecase status
     (:passed #\.) (:failed #\F) (:errored #\E) (:skipped #\s)
@@ -100,17 +92,17 @@ were kept, which RESULT-BACKTRACE has too.")
         (format stream "unhandled ~a~@[ at ~a~]:~2%    ~a~%"
                 (type-of condition)
                 (location-string (result-location test-result))
-                condition)
+                (result-condition-text test-result))
         (print-backtrace test-result stream)
         (terpri stream)))
     ;; Also for an error: what failed before it is often the reason for it.
     (dolist (assertion (result-assertions test-result))
       (when (eq (result-status assertion) :failed)
-        (format stream "~@[~a~2%~]assertion failed~@[ at ~a~]:~2%    ~s~%"
+        (format stream "~@[~a~2%~]assertion failed~@[ at ~a~]:~2%    ~a~%"
                 (result-description assertion)
                 (location-string (result-location assertion))
-                (result-form assertion))
-        (print-value-table (result-values assertion) stream)
+                (printed-representation (result-form assertion) :column 4))
+        (print-text-table (result-printed-values assertion) stream)
         (terpri stream))))
   (terpri stream))
 

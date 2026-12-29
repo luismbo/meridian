@@ -126,13 +126,12 @@ comparison, reproduced so existing suites keep their exact semantics."
            (let ((expected (cdr (assoc :expected (meridian:result-values check))))
                  (actual (cdr (assoc :actual (meridian:result-values check)))))
              (format stream "Form: ~s~%" (meridian:result-form check))
-             (format stream "Expected value~p: ~{~s~^~%~17t~}~%"
-                     (length expected) expected)
-             (handler-case
-                 (format stream "Actual value~p: ~{~s~^~%~15t~}.~%"
-                         (length actual) actual)
-               (error ()
-                 (format stream "Actual value: #<error during printing>~%"))))))))
+             (format stream "Expected value~p: ~{~a~^~%~17t~}~%"
+                     (length expected)
+                     (mapcar #'meridian:printed-representation expected))
+             (format stream "Actual value~p: ~{~a~^~%~15t~}.~%"
+                     (length actual)
+                     (mapcar #'meridian:printed-representation actual)))))))
 
 (defmethod meridian:end-test ((r reporter) result)
   (let ((stream (meridian:reporter-stream r)))

@@ -27,6 +27,8 @@
    (location        :initarg :location   :initform nil :accessor result-location)
    (assertions      :initform nil :accessor result-assertions)
    (condition       :initform nil :accessor result-condition)
+   ;; Its message, printed when it was signalled.
+   (condition-text  :initform nil :writer (setf result-condition-text))
    ;; Strings, innermost frame first.
    (backtrace       :initform nil :accessor result-backtrace)
    (captured-output :initform nil :accessor result-captured-output)
@@ -35,8 +37,23 @@
 (defclass assertion-result (result)
   ((form        :initarg :form        :initform nil :accessor result-form)
    (location    :initarg :location    :initform nil :accessor result-location)
+   ;; An alist of (form . value).  The values themselves: later changes show.
    (values      :initarg :values      :initform nil :accessor result-values)
+   ;; The same as strings, printed when the check failed.
+   (printed-values :initarg :printed-values :initform nil)
    (description :initarg :description :initform nil :accessor result-description)))
+
+(defun result-printed-values (assertion)
+  "What the check saw, as an alist of (form . value), both strings.
+A check that passed did not keep that, so its values are printed as they are now."
+  (or (slot-value assertion 'printed-values)
+      (print-values (result-values assertion))))
+
+(defun result-condition-text (test-result)
+  "The message of the condition that ended the test, or NIL if none did."
+  (or (slot-value test-result 'condition-text)
+      (and (result-condition test-result)
+           (printed-representation (result-condition test-result) :escape nil))))
 
 (defgeneric result-children (result)
   (:documentation "The next level down of the result graph."))
