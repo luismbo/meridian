@@ -17,7 +17,10 @@
    ;; :ON-FAILURE as the run resolved it, because neither the variable nor
    ;; the means to resolve :DEFAULT is available in another thread.
    (on-failure      :initarg :on-failure      :initform :continue
-                    :reader context-on-failure))
+                    :reader context-on-failure)
+   ;; What measures the :TIMEOUT, if any (see timeout.lisp).
+   (clock           :initarg :clock           :initform nil
+                    :reader context-clock))
   (:documentation
    "Which test a check belongs to, and how to treat its failure.  Opaque.
 
@@ -48,7 +51,8 @@ abort the test.  Internal, and never to be passed to another thread.")
                      (list :run (context-run old)
                            :result (context-result old)
                            :expect-failures (context-expect-failures old)
-                           :on-failure (context-on-failure old)))))))
+                           :on-failure (context-on-failure old)
+                           :clock (context-clock old)))))))
 
 (defun current-test-result ()
   "The TEST-RESULT being filled in, or NIL outside a test."
@@ -181,6 +185,13 @@ thread other than the test's own, and an error to signal if it has no owner."
         (setf foreign (and (not *in-test-thread*)
                            (or (current-test-result) *runs-in-progress*)
                            t))
+        ;; Only a location without a line of its own needs this, which one that
+        ;; is native seldom does, so do not spend time on it.
+        (let ((location (result-location assertion)))
+          (when (and result location
+                     (not (and (location-native location)
+                               (eq (result-status assertion) :passed))))
+            (note-definition location (result-location result))))
         (cond
           ((and result (not late))
            (push assertion (result-assertions result))
@@ -231,6 +242,8 @@ dies, the failure to join it is a consequence and not the cause."
              t)))))
 
 (defvar *previous-hook* nil "The debugger hook that ours replaced.")
+(defvar *hook-outside-test* nil
+  "In a test with a :TIMEOUT, the debugger hook that STOP-CLOCK-HOOK replaced.")
 (defvar *someone-watching* nil
   "Whether the first of the current runs was started interactively.  Global,
 because a foreign thread cannot tell.")
@@ -258,8 +271,11 @@ Returns if it should do so.  Otherwise records it and ends the thread."
   (declare (ignore old-hook))
   (error-with-backtrace-in-thread condition)
   (let ((previous *previous-hook*))
-    (when previous
-      (funcall previous condition previous))))
+    (if (and (not *in-test-thread*) (current-clock))
+        ;; The test may be waiting for this thread.
+        (debug-with-clock-stopped condition previous)
+        (when previous
+          (funcall previous condition previous)))))
 
 #+ccl
 (defmethod ccl:application-error :around ((application ccl::application)
@@ -271,6 +287,8 @@ Returns if it should do so.  Otherwise records it and ends the thread."
 (defun underlying-hook ()
   "This thread's debugger hook, looking through our own."
   (let ((hook (symbol-value *hook-variable*)))
+    (when (eq hook 'stop-clock-hook)
+      (setf hook *hook-outside-test*))
     (if (eq hook 'thread-error-hook) *previous-hook* hook)))
 
 (defun note-run-started (run)

@@ -47,6 +47,7 @@ if it did not return.  Outside of a test, this is just PROGN."
 
 (defun make-subtest-result (parent label location)
   "A new result in PARENT, or NIL if this subtest is not selected."
+  (note-definition location (result-location parent))
   (with-result-lock
     (let* ((label (unique-label label parent))
            (only (loop for (first . rest) in (result-only parent)

@@ -111,33 +111,3 @@ prefix matching that selects tests."
              *suite-fixtures*)
     (loop for (nil . specs) in (sort matches #'< :key (lambda (m) (length (car m))))
           append specs)))
-
-;;; ------------------------------------------------------------------
-;;; Timeouts.
-
-(defvar *timeout-warned* nil)
-(defvar *timeout* nil "The seconds that the current test may take, or NIL.")
-
-(defun call-with-timeout (seconds thunk)
-  (if (null seconds)
-      (funcall thunk)
-      (%call-with-timeout seconds thunk)))
-
-#+sbcl
-(defun %call-with-timeout (seconds thunk)
-  (handler-case (sb-ext:with-timeout seconds
-                  (let ((*timeout* seconds)) (funcall thunk)))
-    (sb-ext:timeout () (error 'test-timed-out :seconds seconds))))
-
-(defun timeout-p (condition)
-  "True when CONDITION says that time is up for something around the code that
-was interrupted."
-  #+sbcl (typep condition 'sb-ext:timeout)
-  #-sbcl (progn condition nil))
-
-#-sbcl
-(defun %call-with-timeout (seconds thunk)
-  (unless *timeout-warned*
-    (setf *timeout-warned* t)
-    (warn "meridian: :TIMEOUT is unsupported on this implementation; ignoring it."))
-  (funcall thunk))

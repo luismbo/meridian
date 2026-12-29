@@ -146,8 +146,9 @@
                                        mr-read-eval::exact-after-a-variable
                                        ;; The line of the DEFTEST.
                                        mr-read-eval::inexact-after-a-call)))))
-  ;; Where a form might have been skipped, no line is better than a wrong one.
-  (is (equal '(nil)
+  ;; Where a form might have been skipped, forms cannot be counted, so this too
+  ;; is the line of the DEFTEST.
+  (is (equal '(5)
              (failure-lines *read-eval-source* '(mr-read-eval::exact-before)))))
 
 (defun remove-lines (prefix text)

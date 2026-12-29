@@ -72,6 +72,11 @@ merely moved within it is not a duplicate."
 (defun register-test (name &rest initargs)
   (let ((test (apply #'make-instance 'test :name name initargs))
         (old (gethash name *tests*)))
+    (let ((location (test-location test)))
+      (when location
+        (setf (location-definition location) name
+              (location-definition-package location)
+              (location-package-name location))))
     (cond ((null old)
            (push name *definition-order*))
           ((duplicate-test-p old test)

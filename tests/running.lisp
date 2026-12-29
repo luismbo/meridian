@@ -39,6 +39,24 @@
 (deftest runtime-fixture-argument (:fixtures ((opens-dir :prefix (format nil "~a-~a" :a :b))))
   (is (string= "A-B" *prefix*)))
 
+(deftest is-looked-at-in-the-debugger (:timeout 0.3)
+  (is (= 1 2))
+  (is (= 1 1)))
+
+(deftest breaks-for-a-while (:timeout 0.3)
+  (break "Have a look.")
+  (is (= 1 1)))
+
+(deftest hangs-after-the-debugger (:timeout 0.3)
+  (is (= 1 2))
+  (sleep 10))
+
+(deftest waits-for-a-thread-in-the-debugger (:timeout 0.3)
+  (mr-threads:join-thread
+   (mr-threads:make-thread
+    (test-lambda () (with-simple-restart (continue "Go on.") (error "Look at this.")))))
+  (is (= 1 1)))
+
 (deftest hits-its-timeout (:timeout 0.2)
   (sleep 30)
   (is t))
@@ -209,6 +227,55 @@ to the condition -- it printed an empty block once."
          (xml (with-output-to-string (stream)
                 (meridian:write-results run :junit stream))))
     (is (search "<error" xml))))
+
+(defun look-for-a-while (condition hook)
+  "A debugger hook that takes longer than the tests may, and then goes on."
+  (declare (ignore hook))
+  (sleep 0.4)
+  (continue condition))
+
+(defun run-while-looking (name)
+  (only-test
+   (progv (list meridian::*hook-variable*) (list 'look-for-a-while)
+     (run-fixture-test name :on-failure :debug))))
+
+(deftest the-clock-stops-in-the-debugger ()
+  (needs-timeouts)
+  (let ((result (run-while-looking 'is-looked-at-in-the-debugger)))
+    (is (eq :failed (meridian:result-status result)))
+    (is (= 2 (length (meridian:result-assertions result)))))
+  (is (eq :passed (meridian:result-status
+                   (run-while-looking 'breaks-for-a-while)))))
+
+(deftest the-clock-restarts-after-the-debugger ()
+  (needs-timeouts)
+  (let ((result (run-while-looking 'hangs-after-the-debugger)))
+    (is (eq :timed-out (meridian:result-status result)))
+    (is (< (meridian:result-duration result) 5))))
+
+(deftest the-clock-stops-for-a-thread-in-the-debugger ()
+  "The error is recorded; what matters is that the test got to its check."
+  (needs-timeouts)
+  (skip-in-a-worker)
+  (let ((old meridian::*previous-hook*))
+    (unwind-protect
+         (progn
+           (setf meridian::*previous-hook* 'look-for-a-while)
+           (let ((result (only-test
+                          (run-fixture-test 'waits-for-a-thread-in-the-debugger
+                                            :on-failure :debug))))
+             (is (eq :errored (meridian:result-status result)))
+             (is (= 1 (length (meridian:result-assertions result))))))
+      (setf meridian::*previous-hook* old))))
+
+(deftest the-debugger-is-still-known-to-be-disabled-under-a-timeout ()
+  (needs-timeouts)
+  (let ((outside (meridian::underlying-hook)))
+    (is (eq outside (meridian::call-with-timeout 10 #'meridian::underlying-hook)))
+    (is (eq outside (meridian::call-with-timeout
+                     10 (lambda ()
+                          (meridian::call-with-timeout
+                           10 #'meridian::underlying-hook)))))))
 
 (deftest tests-without-a-timeout-are-untouched ()
   (is (null (meridian:test-timeout

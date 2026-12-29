@@ -125,6 +125,35 @@ the test was defined on."
     (is (stringp rendered))
     (is (search "suite.lisp:" rendered))))
 
+(deftest a-location-has-at-least-the-line-of-the-test ()
+  "On every implementation, for the test and for a check in it."
+  (let* ((result (only-test (fixture 'known-line)))
+         (location (meridian:resolve-location (meridian:result-location result)))
+         (check (meridian:resolve-location
+                 (meridian:result-location
+                  (first (meridian:result-assertions result)))))
+         (expected (marker-line (meridian:location-file location)
+                                (concatenate 'string "(deftest " "known-line "))))
+    (is (integerp expected))
+    (is (eql expected (meridian:location-line location)))
+    #-sbcl (is (eql expected (meridian:location-line check)))
+    #+sbcl (is (< expected (meridian:location-line check)))))
+
+(deftest definitions-are-found-in-the-text ()
+  (flet ((line (name &rest lines)
+           (meridian::definition-line (format nil "~{~a~%~}" lines)
+                                      name "MERIDIAN-FIXTURES")))
+    (is (eql 2 (line 'foo "(deftest foo-bar ()" "(deftest foo ()")))
+    (is (eql 2 (line 'foo ";(deftest foo ()" "(DEFTEST FOO" "  ())")))
+    (is (eql 1 (line 'foo "(test (foo :suite bar)")))
+    (is (eql 1 (line 'foo "(meridian:deftest my-package::foo ()")))
+    (is (eql 1 (line 'foo "(deftest" "    foo ()" "(deftest foo ())")))
+    (is (eql 3 (line 'foo "(defun foo ())" "(defsuite foo)" "(define-check foo ())")))
+    (is (eql 2 (line 'foo "  (deftest foo ()" "(deftest foo ()")))
+    (is (eql 4 (line 'foo "(in-package #:cl-user)" "(deftest foo ())"
+                     "(in-package #:meridian-fixtures)" "(deftest foo ())")))
+    (is (null (line 'foo "(defun foo ())" "(" "(foo)" "")))))
+
 (deftest unresolvable-location-does-not-error ()
   "Resolution happens inside the failure reporter; it must never signal."
   (let ((location (meridian::%make-location :file "/no/such/file.lisp")))

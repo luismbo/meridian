@@ -23,6 +23,7 @@
                ;; happens, so *REPORTER* and REPORT-CHECK must already exist.
                (:file "report")
                (:file "threads")
+               (:file "timeout")
                (:file "assertions")
                (:file "subtest")
                (:file "run")

@@ -60,8 +60,10 @@ inside a macro's body it would capture the macro's own definition site —
 giving a subform-precise form number, which `sb-di:form-number-translations`
 walks back to the exact subform. Resolution is lazy: a passing run never
 reads a source file. If a `#.` in the same toplevel form comes first, only
-the line of that toplevel form is known, unless it just names a variable. Other implementations fall back to the file and the
-test's definition line.
+the line of that toplevel form is known, unless it just names a variable.
+Other implementations report the line where the test is defined, which they
+find by searching the file for its name, or only the file for a check in a
+function from another file.
 
 **Output captured per test.** `*standard-output*`, `*error-output*` and
 `*trace-output*` are bound per test and surfaced only on failure.
@@ -194,7 +196,9 @@ what a given suite will get.
 
 A test that overruns is `:timed-out`, which is a distinct status: it counts
 separately in the summary and exports as a JUnit `<error>`. Implemented with
-`sb-ext:with-timeout` on SBCL; other implementations warn once and ignore it.
+a timer on SBCL; other implementations warn once and ignore it. The clock
+stops while the test, or a thread with its [context](#checks-in-other-threads),
+is in the debugger, so you can take your time there.
 
 Every run records its seed and its failures in `*state-file*`
 (`.meridian-state` by default), so a failure in CI can be rerun locally from
@@ -372,7 +376,7 @@ a second test of the same name warns, though reloading a file does not.
 Feature-complete against the original plan: core, source locations, output
 capture, exporters, all four compatibility layers, composable fixtures,
 timeouts, rerun-failed and parallel execution. `(asdf:test-system "meridian")`
-runs 143 tests over 328 checks on SBCL in about two seconds, with a clean
+runs 149 tests over 349 checks on SBCL in about five seconds, with a clean
 compile and no dependencies in the core.
 
 Writing the compatibility layers added five things to the public API, which

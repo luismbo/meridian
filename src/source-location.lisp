@@ -18,6 +18,10 @@
   (package-name nil)
   (line nil)
   (column nil)
+  ;; The name of the test it is in or of, and the package that was current
+  ;; there, for when nothing better is known.
+  (definition nil)
+  (definition-package nil)
   (resolved-p nil))
 
 (defmacro here ()
@@ -129,17 +133,83 @@ stand for any number of conses."
     (values line (1+ (- limit bol)))))
 
 ;;; ------------------------------------------------------------------
-;;; Fallback: find a toplevel definition textually.  Not exact, but every
+;;; Fallback: find the definition of the test textually.  Not exact, but every
 ;;; implementation can do it, and it beats having no line at all.
 
-(defun definition-line (file name)
-  "Line of the (DEFTEST NAME ...) form in FILE, by textual search."
-  (let ((text (file-text file)))
-    (when text
-      (let ((needle (format nil "(deftest ~a" (string-downcase (string name))))
-            (lowered (string-downcase text)))
-        (let ((pos (search needle lowered)))
-          (when pos (values (line-and-column text pos))))))))
+(defun token-end (text start)
+  (or (position-if (lambda (character)
+                     (find character '(#\Space #\Tab #\Newline #\Return #\( #\) #\" #\;)))
+                   text :start start)
+      (length text)))
+
+(defun skip-blanks (text start)
+  (or (position-if-not (lambda (character)
+                         (find character '(#\Space #\Tab #\Newline #\Return)))
+                       text :start start)
+      (length text)))
+
+(defun token-name (token)
+  "What TOKEN names, without a package prefix, #:, a quote or bars."
+  (string-trim "|'\"" (subseq token (let ((colon (position #\: token :from-end t)))
+                                     (if colon (1+ colon) 0)))))
+
+(defun operator-and-name (text start)
+  "The names of the operator and of what it defines, for the list at START in
+TEXT.  Understands (operator name ...) and (operator (name ...) ...)."
+  (let* ((operator-end (token-end text (1+ start)))
+         (name-start (skip-blanks text operator-end)))
+    (when (and (< name-start (length text)) (char= (char text name-start) #\())
+      (setf name-start (skip-blanks text (1+ name-start))))
+    (values (token-name (subseq text (1+ start) operator-end))
+            (token-name (subseq text name-start (token-end text name-start))))))
+
+(defun definition-rank (operator indented)
+  "How likely (OPERATOR name) defines a test, the lowest first, or NIL if it
+does not."
+  (cond ((search "test" operator :test #'char-equal) (if indented 1 0))
+        ;; Someone's own macro.
+        ((and (eql 0 (search "def" operator :test #'char-equal))
+              (not (search "suite" operator :test #'char-equal))
+              (not (find-symbol (string-upcase operator) '#:common-lisp)))
+         (if indented 3 2))))
+
+(defun definition-line (text name package-name)
+  "The line in TEXT of the likeliest definition of the test NAME, made while
+the package was PACKAGE-NAME, or NIL."
+  (let ((name (string name))
+        (package (find-package (or package-name :cl-user)))
+        (best nil) (best-rank nil)
+        ;; Until an IN-PACKAGE says otherwise.
+        (here-p t))
+    (loop for number from 1
+          for start = 0 then (1+ end)
+          for end = (position #\Newline text :start start)
+          for open = (position-if-not (lambda (character)
+                                        (find character '(#\Space #\Tab)))
+                                      text :start start :end end)
+          do (when (and open (char= (char text open) #\())
+               (multiple-value-bind (operator defined) (operator-and-name text open)
+                 (if (string-equal operator "in-package")
+                     (setf here-p (eq package
+                                      (or (find-package defined)
+                                          (find-package (string-upcase defined)))))
+                     (when (and here-p (string-equal defined name))
+                       (let ((rank (definition-rank operator (< start open))))
+                         (when (and rank (or (null best) (< rank best-rank)))
+                           (setf best number best-rank rank)))))))
+          while end)
+    best))
+
+(defun note-definition (location test-location)
+  "Let LOCATION fall back to the line of the test that TEST-LOCATION is of, if
+that is in the same file."
+  (when (and location test-location
+             (null (location-definition location))
+             (equal (location-source-file location)
+                    (location-source-file test-location)))
+    (setf (location-definition location) (location-definition test-location)
+          (location-definition-package location)
+          (location-definition-package test-location))))
 
 ;;; ------------------------------------------------------------------
 
@@ -148,8 +218,19 @@ stand for any number of conses."
 Never signals: an unresolvable location is still a usable one."
   (when (and location (not (location-resolved-p location)))
     (setf (location-resolved-p location) t)
-    (ignore-errors (%resolve location)))
+    (ignore-errors (%resolve location))
+    (ignore-errors (resolve-to-definition location)))
   location)
+
+(defun resolve-to-definition (location)
+  (when (and (location-definition location)
+             (location-file location)
+             (null (location-line location)))
+    (let ((text (file-text (location-file location))))
+      (when text
+        (setf (location-line location)
+              (definition-line text (location-definition location)
+                               (location-definition-package location)))))))
 
 (defun %resolve (location)
   #+sbcl
