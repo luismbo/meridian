@@ -345,11 +345,10 @@ so the names must round-trip package-qualified."
 
 (deftest all-selects-everything ()
   "Checked through selection rather than by running them: a run of every
-test would include this one."
-  (is (= (length (meridian:all-tests))
-         (length (meridian::select-tests :all))))
-  (is (= (length (meridian:all-tests))
-         (length (meridian::select-tests nil)))))
+test would include this one.  Tests that are part of others run with those."
+  (let ((whole (count nil (meridian:all-tests) :key #'meridian:test-part-of)))
+    (is (= whole (length (meridian::select-tests :all))))
+    (is (= whole (length (meridian::select-tests nil))))))
 
 (deftest a-nested-run-cannot-re-enter-its-own-test ()
   "Without a guard this recurses until the stack runs out, silently."

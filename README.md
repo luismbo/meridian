@@ -244,7 +244,7 @@ and ABCL. There is no port of it to Miser yet, so no `:jobs` there either.
 
 Each is a separate system in its own package, built strictly on meridian's
 public API — a layer that needs an internal symbol is a bug report against
-that API, which is the point of having five of them.
+that API, which is the point of having six of them.
 
 | system | package | notes |
 | --- | --- | --- |
@@ -253,13 +253,14 @@ that API, which is the point of having five of them.
 | `meridian/stefil` | `stefil` | Adds `in-suite` / `in-root-suite` / `defsuite` (an explicit, non-package hierarchy) and `defixture` / `with-fixture` / `with-fixtures`. |
 | `meridian/5am` | `fiveam` (`5am`) | `def-suite` `test` `def-test` `is-every` `def-fixture`, `run` `run!` `explain` `debug!` `!`, and property testing: `for-all` with `gen-integer` `gen-float` `gen-character` `gen-string` `gen-list` `gen-tree` `gen-buffer` `gen-one-element`. |
 | `meridian/rove` | `rove` | `deftest` with `:marks` and `:timeout`, `testing` `failing` `ok` `ng` `signals` `outputs` `expands` `matches` `skip` `plan`, `setup` `teardown` `defhook` and the `each-` and `-around` hooks, `run` `run*` `run-suite` `run-test` `run-tests`. |
+| `meridian/parachute` | `parachute` (`org.shirakumo.parachute`) | `define-test` with `:parent` `:depends-on` `:fix` `:skip` `:time-limit` `:serial`, `true` `false` `is` `isnt` `is-values` `isnt-values` `of-type` `fail` `fail-compile` `finish`, `group` `skip` `skip-on` `with-forced-status` `with-shuffling`, `define-fixture-capture` and `-restore`, `test` `test-toplevel`. |
 
 An explicit suite hierarchy becomes a slash-separated suite name, so stefil's
 `(defsuite (inner :in outer))` yields suite `OUTER/INNER` and selecting
 `OUTER` picks up its children — the same matching the package hierarchy uses.
 
-Known gaps, by layer: no test dependencies (`:depends-on` is accepted and
-ignored), and no deferred compilation (`*default-test-compilation-time*`
+Known gaps, by layer: in 5am, no test dependencies (`:depends-on` is accepted
+and ignored), and no deferred compilation (`*default-test-compilation-time*`
 likewise). `5am:run` returns a meridian
 `run-result` rather than a list of 5am result objects; `results-status`,
 `explain` and `!` all accept it. Stefil's `defsuite` body and
@@ -276,11 +277,25 @@ are no system hooks, `matches` does not rewrite snapshots, checks in `setup` and
 the other hooks around a whole package are errors, and `run` lacks `:bail`,
 `:list`, `:rerun`, `:failed-file`, `:durations`, `:shard` and the `:jsonl` style.
 
-A package-inferred system finds the layer only if ASDF knows that it provides
-the package, so put this in the `.asd` file, before the `defsystem`:
+In Parachute, a test with a `:parent` is a subtest of it, as is a `group`. Named
+alone, or needed by another test's `:depends-on`, it runs by itself. Dependencies
+run first, even when they are not selected or the order is shuffled, and tests
+that they rule out are skipped. Unlike in the original, a failed dependency then
+fails the run even if it was not asked for. Since fixtures here restore global
+variables and functions, `:jobs` has no effect on these tests. `test` takes the
+reports `plain`, `summary`, `largescale`, `quiet` and `interactive`, and returns
+a meridian `run-result`, which `status`, `results`, `results-with-status` and
+`tests-with-status` accept. The classes of results and `eval-in-context` do not
+exist, so neither do reports, checks or `:test-class`es of one's own;
+`interactive` offers meridian's restarts; and `*abort-on-timeout-p*` needs SBCL.
+
+A package-inferred system finds the Rove or Parachute layer only if ASDF knows
+that it provides the package, so put the one you need in the `.asd` file, before
+the `defsystem`:
 
 ```lisp
 (register-system-packages "meridian/rove" '(:rove))
+(register-system-packages "meridian/parachute" '(:parachute))
 ```
 
 ## Subtests
@@ -401,17 +416,19 @@ a second test of the same name warns, though reloading a file does not.
 ## Status
 
 Feature-complete against the original plan: core, source locations, output
-capture, exporters, all five compatibility layers, composable fixtures,
+capture, exporters, all six compatibility layers, composable fixtures,
 timeouts, rerun-failed and parallel execution. `(asdf:test-system "meridian")`
-runs 161 tests over 412 checks on SBCL in about five seconds, with a clean
+runs 175 tests over 518 checks on SBCL in about six seconds, with a clean
 compile and no dependencies in the core.
 
-Writing the compatibility layers added eight things to the public API, which
+Writing the compatibility layers added eleven things to the public API, which
 was the reason to write them: `*suite*` (explicit hierarchies),
 `register-test` (the low-level definition entry point),
 `with-expected-failures` and the `:expected-failure` status,
 `suite-once-fixtures`, `with-form-values` (what `is` knows about a form, without
-the check), `call-recording-errors`, and the reporter
+the check), `call-recording-errors`, `ensure-test` and `find-result` (for tests
+that need others to have run), `:part-of` in `register-test` (for tests that
+others run as subtests), and the reporter
 toolkit — `print-report`, `print-failure-detail`, `print-value-table` and
 friends — that any custom reporter needs.
 

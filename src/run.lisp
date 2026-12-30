@@ -262,6 +262,68 @@ threads at once."
     (call-serialized (lambda () (end-test *current-reporter* result)))
     result))
 
+;;; ------------------------------------------------------------------
+;;; Tests that others depend on.
+
+(defun current-run ()
+  (and *test-context* (context-run *test-context*)))
+
+(defun find-result (name)
+  "The result in the current run of the test NAME, or NIL if it has not finished.
+For compatibility layers, as is setting it for a test that ran as a subtest."
+  (let ((run (current-run)))
+    (when run
+      (with-result-lock (values (gethash name (run-by-name run)))))))
+
+(defun (setf find-result) (result name)
+  (let ((run (current-run)))
+    (when run
+      (with-result-lock (setf (gethash name (run-by-name run)) result)))
+    result))
+
+(defun ensure-test (name)
+  "Return the result of the test NAME, running it now unless the current run
+already has.  Returns NIL if it is what we are in.  For compatibility layers
+that have dependencies between tests; with :JOBS, it is an error if another
+thread is running the test."
+  (let ((test (find-test name t))
+        (run (current-run)))
+    (cond ((find-result name))
+          ((member name *running-tests*) nil)
+          ((null run) (run-test test))
+          ((member name *active-results*
+                   :key (lambda (entry) (result-name (car entry))))
+           (error "~s is running in another thread.  Tests that depend on each ~
+                   other cannot run with :JOBS." name))
+          (t
+           (let ((result (run-test test)))
+             (setf (find-result name) result)
+             (with-result-lock
+               (if (member name (run-selected run))
+                   (push result (run-early run))
+                   (push result (run-extra run))))
+             result)))))
+
+(defun take-early-result (test)
+  "The result of TEST if it ran before its turn."
+  (let ((run (current-run)))
+    (when run
+      (with-result-lock
+        (let ((result (find (test-name test) (run-early run) :key #'result-name)))
+          (when result
+            (setf (run-early run) (remove result (run-early run)))
+            result))))))
+
+(defun take-extra-results (run)
+  (with-result-lock
+    (shiftf (run-extra run) '())))
+
+(defun run-in-turn (test)
+  (or (take-early-result test)
+      (setf (find-result (test-name test)) (run-test test))))
+
+;;; ------------------------------------------------------------------
+
 (defun error-with-backtrace (result condition)
   "Record an unhandled error in the test's own thread, after offering it to the
 debugger if :ON-FAILURE says so.  Taking a restart there other than ABORT-TEST,
@@ -320,7 +382,9 @@ own."
       (setf (result-tests suite-result)
             (if (eq state :before)
                 (loop for test in tests
-                      collect (report-unrun-test test failure))
+                      collect (or (take-early-result test)
+                                  (setf (find-result (test-name test))
+                                        (report-unrun-test test failure))))
                 (append (result-tests suite-result) (list failure))))
       (when (eq state :after)
         (call-serialized (lambda () (end-test *current-reporter* failure)))))))
@@ -348,14 +412,16 @@ own."
      (lambda ()
        (setf (result-tests suite-result)
              (if (and (> jobs 1) *parallel-map* (rest tests))
-                 (funcall *parallel-map* jobs #'run-test tests)
-                 (mapcar #'run-test tests)))))
+                 (funcall *parallel-map* jobs #'run-in-turn tests)
+                 (mapcar #'run-in-turn tests)))))
     (let ((extra (orphan-results (result-name suite-result)
                                  (context-run *test-context*))))
       (dolist (result extra)
         (call-serialized (lambda () (end-test *current-reporter* result))))
       (setf (result-tests suite-result)
-            (append (result-tests suite-result) extra)))
+            (append (result-tests suite-result)
+                    (reverse (take-extra-results (context-run *test-context*)))
+                    extra)))
     (setf (result-duration suite-result) (- (now) start)
           (result-status suite-result)
           (roll-up-status (mapcar #'result-status (result-tests suite-result)))))
@@ -408,7 +474,8 @@ anything else."
                              :seed seed
                              :start-time (get-universal-time)))
          (groups (group-by-suite tests)))
-    (setf (result-planned run) (length tests))
+    (setf (result-planned run) (length tests)
+          (run-selected run) (mapcar #'test-name tests))
     (when shuffle
       (setf groups (shuffle groups random))
       (setf groups (loop for (name . suite-tests) in groups

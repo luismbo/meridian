@@ -36,6 +36,8 @@ The compatibility layers for stefil and fiasco bind this to T.")
    (location      :initarg :location      :initform nil :reader test-location)
    (documentation :initarg :documentation :initform nil :reader test-documentation)
    (suite         :initarg :suite         :initform nil :reader %explicit-suite)
+   ;; The name of a test that runs this one as a subtest, or NIL.
+   (part-of       :initarg :part-of       :initform nil :reader test-part-of)
    ;; For a copy that runs only some subtests; see RESULT-ONLY.
    (only          :initarg :only          :initform nil :reader test-only)
    ;; Identifies the version of the file being loaded; see DUPLICATE-TEST-P.
@@ -138,7 +140,21 @@ merely moved within it is not a duplicate."
                        :location (test-location test)
                        :documentation (test-documentation test)
                        :suite (%explicit-suite test)
+                       :part-of (test-part-of test)
                        :only paths))
+
+(defun remove-parts (tests)
+  "TESTS without those that others among them run, as told by :PART-OF."
+  (let ((whole (loop for test in tests
+                     unless (test-only test) collect (test-name test))))
+    (flet ((part-p (test)
+             (loop with seen = (list (test-name test))
+                   for name = (test-part-of test) then (test-part-of parent)
+                   for parent = (and name (find-test name))
+                   while (and parent (not (member name seen)))
+                   thereis (member name whole)
+                   do (push name seen))))
+      (remove-if #'part-p tests))))
 
 (defun subtest-path-p (object)
   "True when OBJECT is (test-name label...)."
@@ -188,7 +204,8 @@ a package name   that suite and its children"
                        (error "Nothing selected: ~s names neither a test nor a ~
                                non-empty suite." designator))
                      found)))))
-    (remove-if-not (lambda (test) (tag-match-p test tags exclude-tags)) tests)))
+    (remove-parts
+     (remove-if-not (lambda (test) (tag-match-p test tags exclude-tags)) tests))))
 
 ;;; ------------------------------------------------------------------
 

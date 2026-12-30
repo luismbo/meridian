@@ -8,6 +8,7 @@
    #:deftest
    #:test #:test-name #:test-tags #:test-location #:test-function
    #:test-documentation #:test-suite-name #:test-fixtures #:test-timeout
+   #:test-part-of
 
    ;; fixtures
    #:define-fixture #:call-next #:with-fixtures #:call-with-fixtures
@@ -24,7 +25,7 @@
 
    ;; the assertion protocol (for compatibility layers)
    #:here #:record-check #:with-form-values #:current-test-result
-   #:call-recording-errors
+   #:call-recording-errors #:ensure-test #:find-result
    #:with-expected-failures #:call-with-expected-failures #:check-signals
 
    ;; subtests

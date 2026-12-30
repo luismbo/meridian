@@ -17,7 +17,14 @@
   ((suites  :initform nil :accessor result-suites)
    (seed    :initarg :seed :initform nil :accessor result-seed)
    ;; How many tests were selected, known before the first one runs.
-   (planned :initform 0 :accessor result-planned)))
+   (planned :initform 0 :accessor result-planned)
+   ;; Test name -> its result, once it has one.  See ENSURE-TEST.
+   (by-name :initform (make-hash-table :test 'eq) :reader run-by-name)
+   (selected :initform nil :accessor run-selected)
+   ;; Results of tests that ran before their turn, and of those that were not
+   ;; going to have one.
+   (early :initform nil :accessor run-early)
+   (extra :initform nil :accessor run-extra)))
 
 (defclass suite-result (result)
   ((tests :initform nil :accessor result-tests)))
