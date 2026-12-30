@@ -100,6 +100,20 @@ Each spec is NAME or (NAME argument...), and the arguments are evaluated."
         (remhash key *suite-fixtures*))
     specs))
 
+(defvar *suite-once-fixtures* (make-hash-table :test 'equal))
+
+(defun suite-once-fixtures (suite)
+  "The fixture specs applied once around all the tests of SUITE in a run.
+Children do not inherit them, since they would run them again."
+  (values (gethash (string-upcase (suite-designator suite)) *suite-once-fixtures*)))
+
+(defun (setf suite-once-fixtures) (specs suite)
+  (let ((key (string-upcase (suite-designator suite))))
+    (if specs
+        (setf (gethash key *suite-once-fixtures*) specs)
+        (remhash key *suite-once-fixtures*))
+    specs))
+
 (defun fixtures-for-suite (suite-name)
   "Every suite fixture that applies to SUITE-NAME, outermost first.
 A test in A/B/C inherits A's fixtures, then A/B's, then A/B/C's -- the same

@@ -118,8 +118,12 @@
       (apply #'meridian:run designator
              (append arguments '(:shuffle nil :on-failure :continue))))))
 
+(defvar *temp-suffix* (random (expt 36 8) (make-random-state t))
+  "Several Lisps may be testing at once.")
+
 (defun temp-path (name)
-  (merge-pathnames name (uiop:temporary-directory)))
+  (merge-pathnames (format nil "~a-~36r" name *temp-suffix*)
+                   (uiop:temporary-directory)))
 
 ;;; ------------------------------------------------------------------
 ;;; Fixtures
@@ -165,6 +169,21 @@ in the fixture body covers the test body."
     (is (equal '(one two three) (meridian:fixtures-for-suite "A/B/C")))
     (is (equal '(one two) (meridian:fixtures-for-suite "A/B")))
     (is (equal '() (meridian:fixtures-for-suite "D")))))
+
+(deftest once-fixtures-wrap-the-suite-but-not-its-children ()
+  (let ((meridian:*suite-once-fixtures* (make-hash-table :test 'equal)))
+    (setf (meridian:suite-once-fixtures "MR-RUNNING")
+          '((mr-running::opens-dir :prefix "once")))
+    (setf mr-running::*trace* '())
+    (is (meridian:passed-p
+         (run-quietly '(mr-running::two-fixtures mr-running::plain-and-quick))))
+    (is (equal '((:dir-open "once")
+                 :db-open (:dir-open "given") :body :dir-closed :db-closed
+                 :dir-closed)
+               (fixture-trace)))
+    (setf mr-running::*trace* '())
+    (run-quietly "mr-running/child")
+    (is-not (member '(:dir-open "once") (fixture-trace) :test #'equal))))
 
 (deftest with-fixtures-works-outside-a-test ()
   (setf mr-running::*trace* '())

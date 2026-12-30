@@ -12,7 +12,7 @@
    ;; fixtures
    #:define-fixture #:call-next #:with-fixtures #:call-with-fixtures
    #:find-fixture #:remove-fixture #:suite-fixtures #:fixtures-for-suite
-   #:*suite-fixtures*
+   #:*suite-fixtures* #:suite-once-fixtures #:*suite-once-fixtures*
    #:fixture #:fixture-name #:fixture-function #:fixture-documentation
    #:find-test #:all-tests #:all-suites #:remove-test #:remove-all-tests
    #:register-test #:*suite*
@@ -23,7 +23,8 @@
    #:pass #:fail #:skip
 
    ;; the assertion protocol (for compatibility layers)
-   #:here #:record-check #:current-test-result
+   #:here #:record-check #:with-form-values #:current-test-result
+   #:call-recording-errors
    #:with-expected-failures #:call-with-expected-failures #:check-signals
 
    ;; subtests

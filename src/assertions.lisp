@@ -168,21 +168,31 @@ Returns (values form bindings specs)."
         (values (cons (first form) (mapcar #'first bindings)) bindings specs))
       (values form nil nil)))
 
-(defmacro is (form &optional description &rest arguments &environment env)
-  "Assert that FORM is true.  On failure, report where it was written and
-what each of its arguments evaluated to."
+(defmacro with-form-values ((value values) form &body body &environment env)
+  "Evaluate BODY with VALUE bound to that of FORM, and VALUES to an alist of the
+arguments in FORM and what each evaluated to, or of just FORM if it is not a
+function call.  For compatibility layers; RECORD-CHECK takes both."
   (multiple-value-bind (instrumented bindings specs) (instrument form env)
     (if specs
-        `(let* ,bindings
-           (record-check ,instrumented ',form (here)
-                         (list ,@(loop for (variable . subform) in specs
-                                       collect `(cons ',subform ,variable)))
-                         ,description (list ,@arguments)))
-        (let ((value (gensym "VALUE")))
-          `(let ((,value ,form))
-             (record-check ,value ',form (here)
-                           (list (cons ',form ,value))
-                           ,description (list ,@arguments)))))))
+        `(let* (,@bindings
+                (,value ,instrumented)
+                (,values (list ,@(loop for (variable . subform) in specs
+                                       collect `(cons ',subform ,variable)))))
+           (declare (ignorable ,value ,values))
+           ,@body)
+        `(let* ((,value ,form)
+                (,values (list (cons ',form ,value))))
+           (declare (ignorable ,values))
+           ,@body))))
+
+(defmacro is (form &optional description &rest arguments)
+  "Assert that FORM is true.  On failure, report where it was written and
+what each of its arguments evaluated to."
+  (let ((value (gensym "VALUE"))
+        (values (gensym "VALUES")))
+    `(with-form-values (,value ,values) ,form
+       (record-check ,value ',form (here) ,values
+                     ,description (list ,@arguments)))))
 
 (defmacro is-not (form &optional description &rest arguments)
   "Assert that FORM is false."

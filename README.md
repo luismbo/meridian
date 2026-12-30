@@ -184,6 +184,17 @@ Suites take fixtures too, and children inherit them outermost-first:
 (setf (suite-fixtures "MY-LIB/TEST") '(temp-db))
 ```
 
+Those run around each test. For something to do once for a whole suite, there is
+`suite-once-fixtures`, which child suites do not inherit:
+
+```lisp
+(setf (suite-once-fixtures "MY-LIB/TEST") '(database-server))
+```
+
+If such a fixture fails before the tests, each of them is `:errored`; if it fails
+afterwards, that is a result of its own. With `:jobs`, tests run in other
+threads, which do not see the variables it binds.
+
 `with-fixtures` applies them outside a test, and `fixtures-for-suite` shows
 what a given suite will get.
 
@@ -233,7 +244,7 @@ and ABCL. There is no port of it to Miser yet, so no `:jobs` there either.
 
 Each is a separate system in its own package, built strictly on meridian's
 public API — a layer that needs an internal symbol is a bug report against
-that API, which is the point of having four of them.
+that API, which is the point of having five of them.
 
 | system | package | notes |
 | --- | --- | --- |
@@ -241,6 +252,7 @@ that API, which is the point of having four of them.
 | `meridian/fiasco` | `fiasco` | `define-test-package` `deftest` `is` `signals` `not-signals` `finishes` `skip-unless` `with-expected-failures` `run-package-tests` `run-failed-tests`. Fiasco's model is meridian's, so this layer is thin. |
 | `meridian/stefil` | `stefil` | Adds `in-suite` / `in-root-suite` / `defsuite` (an explicit, non-package hierarchy) and `defixture` / `with-fixture` / `with-fixtures`. |
 | `meridian/5am` | `fiveam` (`5am`) | `def-suite` `test` `def-test` `is-every` `def-fixture`, `run` `run!` `explain` `debug!` `!`, and property testing: `for-all` with `gen-integer` `gen-float` `gen-character` `gen-string` `gen-list` `gen-tree` `gen-buffer` `gen-one-element`. |
+| `meridian/rove` | `rove` | `deftest` with `:marks` and `:timeout`, `testing` `failing` `ok` `ng` `signals` `outputs` `expands` `matches` `skip` `plan`, `setup` `teardown` `defhook` and the `each-` and `-around` hooks, `run` `run*` `run-suite` `run-test` `run-tests`. |
 
 An explicit suite hierarchy becomes a slash-separated suite name, so stefil's
 `(defsuite (inner :in outer))` yields suite `OUTER/INNER` and selecting
@@ -255,6 +267,21 @@ likewise). `5am:run` returns a meridian
 
 In fiasco and stefil, a test called from another test is a
 [subtest](#subtests) of it, named after the test and its arguments.
+
+In Rove, `testing` and `failing` blocks are subtests. As in the original, an
+error in `ok` or `ng` is a failed check, and the test goes on after it and after
+`skip`. Unlike there, the tests are shuffled. `run` returns whether everything
+passed, and a meridian `run-result`. An error in a package's hooks fails its tests instead of ending the run. There
+are no system hooks, `matches` does not rewrite snapshots, checks in `setup` and
+the other hooks around a whole package are errors, and `run` lacks `:bail`,
+`:list`, `:rerun`, `:failed-file`, `:durations`, `:shard` and the `:jsonl` style.
+
+A package-inferred system finds the layer only if ASDF knows that it provides
+the package, so put this in the `.asd` file, before the `defsystem`:
+
+```lisp
+(register-system-packages "meridian/rove" '(:rove))
+```
 
 ## Subtests
 
@@ -374,15 +401,17 @@ a second test of the same name warns, though reloading a file does not.
 ## Status
 
 Feature-complete against the original plan: core, source locations, output
-capture, exporters, all four compatibility layers, composable fixtures,
+capture, exporters, all five compatibility layers, composable fixtures,
 timeouts, rerun-failed and parallel execution. `(asdf:test-system "meridian")`
-runs 149 tests over 349 checks on SBCL in about five seconds, with a clean
+runs 161 tests over 412 checks on SBCL in about five seconds, with a clean
 compile and no dependencies in the core.
 
-Writing the compatibility layers added five things to the public API, which
+Writing the compatibility layers added eight things to the public API, which
 was the reason to write them: `*suite*` (explicit hierarchies),
 `register-test` (the low-level definition entry point),
-`with-expected-failures` and the `:expected-failure` status, and the reporter
+`with-expected-failures` and the `:expected-failure` status,
+`suite-once-fixtures`, `with-form-values` (what `is` knows about a form, without
+the check), `call-recording-errors`, and the reporter
 toolkit — `print-report`, `print-failure-detail`, `print-value-table` and
 friends — that any custom reporter needs.
 

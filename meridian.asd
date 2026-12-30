@@ -63,11 +63,16 @@
   :license "MIT" :depends-on ("meridian" "meridian/compat")
   :pathname "src/compat/" :components ((:file "fiveam")))
 
+(defsystem "meridian/rove"
+  :description "Rove's API, on meridian."
+  :license "MIT" :depends-on ("meridian" "uiop")
+  :pathname "src/compat/" :components ((:file "rove")))
+
 (defsystem "meridian/test"
   :description "Meridian's own test suite, written in meridian."
   :depends-on ("meridian" "uiop"
                "meridian/rt" "meridian/fiasco"
-               "meridian/stefil" "meridian/5am"
+               "meridian/stefil" "meridian/5am" "meridian/rove"
                ;; Miser has threads, but bordeaux-threads has no port to it.
                (:feature (:not :miser) "bordeaux-threads")
                (:feature (:not :miser) "meridian/parallel"))
@@ -75,5 +80,5 @@
   :serial t
   :components ((:file "threads") (:file "suite") (:file "running") (:file "integrity")
                (:file "printing") (:file "reproducible") (:file "subtest")
-               (:file "compat"))
+               (:file "compat") (:file "rove"))
   :perform (test-op (o c) (symbol-call :meridian :run-or-error "meridian/test")))

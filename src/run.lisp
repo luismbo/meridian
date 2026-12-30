@@ -193,6 +193,20 @@ test we are in, if any."
             (result-subtests result) (nreverse (result-subtests result)))
       (note-missing-subtests result))))
 
+(defun call-recording-errors (thunk)
+  "Call THUNK in a test.  An error in it that nothing handles is recorded as if
+it had ended the test, but only ends THUNK.  For compatibility layers."
+  (let ((result (current-test-result)))
+    (block nil
+      (handler-bind ((serious-condition
+                       (lambda (condition)
+                         (unless (or (null result)
+                                     (typep condition '(or test-skip test-timed-out))
+                                     (timeout-p condition))
+                           (error-with-backtrace result condition)
+                           (return (values))))))
+        (funcall thunk)))))
+
 (defun record-timeout (result condition)
   ;; A thread that died may be why it hung.
   (with-result-lock
@@ -266,14 +280,76 @@ such as the CONTINUE of a CERROR, resumes the test and records nothing."
           :report "Give up on the rest of this test.")))
     (record-error result condition text backtrace)))
 
+(defun call-with-once-fixtures (suite-result tests thunk)
+  "Call THUNK, which runs TESTS, inside the SUITE-ONCE-FIXTURES.  If those keep
+it from running, every test has their error, so that none looks as if it had
+passed and all are among the :FAILED.  An error after that is a result of its
+own."
+  (let ((fixtures (suite-once-fixtures (result-name suite-result)))
+        (state :before)
+        (failure nil))
+    (flet ((failed (condition)
+             (setf failure (make-instance 'test-result
+                                          :name 'suite-once-fixtures
+                                          :suite-name (result-name suite-result)
+                                          :start-time (get-universal-time)))
+             (error-with-backtrace failure condition))
+           (run-tests ()
+             (unless (eq state :before)
+               (error "A fixture of ~a called CALL-NEXT more than once."
+                      (result-name suite-result)))
+             (setf state :during)
+             (funcall thunk)
+             (setf state :after)))
+      (if (null fixtures)
+          (funcall thunk)
+          (block nil
+            (handler-bind ((error (lambda (condition)
+                                    ;; Tests handle their own, so one that
+                                    ;; gets here is not about the fixtures.
+                                    (unless (eq state :during)
+                                      ;; Another may follow as we unwind.
+                                      (unless failure
+                                        (failed condition))
+                                      (return)))))
+              (call-with-fixtures fixtures #'run-tests)
+              (when (eq state :before)
+                (error "A fixture of ~a did not call CALL-NEXT, so no test ran."
+                       (result-name suite-result)))))))
+    (when failure
+      (setf (result-tests suite-result)
+            (if (eq state :before)
+                (loop for test in tests
+                      collect (report-unrun-test test failure))
+                (append (result-tests suite-result) (list failure))))
+      (when (eq state :after)
+        (call-serialized (lambda () (end-test *current-reporter* failure)))))))
+
+(defun report-unrun-test (test failure)
+  "A result for TEST, which could not run because of FAILURE, another result."
+  (let ((result (make-instance 'test-result
+                               :name (test-name test)
+                               :suite-name (test-suite-name test)
+                               :location (test-location test)
+                               :start-time (get-universal-time))))
+    (record-error result (result-condition failure)
+                  (result-condition-text failure) (result-backtrace failure))
+    (call-serialized (lambda ()
+                       (begin-test *current-reporter* test)
+                       (end-test *current-reporter* result)))
+    result))
+
 (defun run-suite (suite-result tests jobs)
   (call-serialized (lambda () (begin-suite *current-reporter* suite-result)))
   (setf (result-start-time suite-result) (get-universal-time))
   (let ((start (now)))
-    (setf (result-tests suite-result)
-          (if (and (> jobs 1) *parallel-map* (rest tests))
-              (funcall *parallel-map* jobs #'run-test tests)
-              (mapcar #'run-test tests)))
+    (call-with-once-fixtures
+     suite-result tests
+     (lambda ()
+       (setf (result-tests suite-result)
+             (if (and (> jobs 1) *parallel-map* (rest tests))
+                 (funcall *parallel-map* jobs #'run-test tests)
+                 (mapcar #'run-test tests)))))
     (let ((extra (orphan-results (result-name suite-result)
                                  (context-run *test-context*))))
       (dolist (result extra)
