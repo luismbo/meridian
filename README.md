@@ -259,9 +259,10 @@ An explicit suite hierarchy becomes a slash-separated suite name, so stefil's
 `(defsuite (inner :in outer))` yields suite `OUTER/INNER` and selecting
 `OUTER` picks up its children — the same matching the package hierarchy uses.
 
-Known gaps, by layer: in 5am, no test dependencies (`:depends-on` is accepted
-and ignored), and no deferred compilation (`*default-test-compilation-time*`
-likewise). `5am:run` returns a meridian
+Known gaps, by layer: in 5am, no deferred compilation
+(`*default-test-compilation-time*` is accepted and ignored). A circular
+`:depends-on` is an error in one of the tests rather than in `run`, and `:jobs`
+has no effect on suites with dependencies. `5am:run` returns a meridian
 `run-result` rather than a list of 5am result objects; `results-status`,
 `explain` and `!` all accept it. Stefil's `defsuite` body and
 `with-captured-lexical-environment` are not implemented.
@@ -418,7 +419,7 @@ a second test of the same name warns, though reloading a file does not.
 Feature-complete against the original plan: core, source locations, output
 capture, exporters, all six compatibility layers, composable fixtures,
 timeouts, rerun-failed and parallel execution. `(asdf:test-system "meridian")`
-runs 175 tests over 518 checks on SBCL in about six seconds, with a clean
+runs 178 tests over 571 checks on SBCL in about six seconds, with a clean
 compile and no dependencies in the core.
 
 Writing the compatibility layers added eleven things to the public API, which

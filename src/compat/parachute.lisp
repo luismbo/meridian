@@ -21,6 +21,7 @@
 (defpackage #:parachute
   (:nicknames #:org.shirakumo.parachute)
   (:use #:cl)
+  (:import-from #:meridian-compat #:not-run #:outcome #:run-one-at-a-time)
   (:export #:define-test #:define-test+run #:define-test+run-interactively
            #:true #:false #:is #:isnt #:is-values #:isnt-values
            #:fail #:fail-compile #:of-type #:finish
@@ -142,12 +143,6 @@ one of the symbol, and then the current one."
       (find-test (second reference) (first reference))
       (find-test reference (home test))))
 
-;;; Meridian may run tests in several threads, but fixtures here change global
-;;; variables, and dependencies need an order.
-(meridian:define-fixture one-at-a-time ()
-  (let ((meridian:*parallel-map* nil))
-    (meridian:call-next)))
-
 (defun ensure-definition (name home location thunks
                           &key parent description depends-on dependencies
                                fix fixtures time-limit skip skipped-children
@@ -187,7 +182,8 @@ one of the symbol, and then the current one."
                             :function (lambda () (call-test key))
                             :documentation description
                             :location location)
-    (pushnew 'one-at-a-time (meridian:suite-once-fixtures (package-name home)))
+    ;; Fixtures change global variables, and dependencies need an order.
+    (run-one-at-a-time (package-name home))
     ;; It may be defined later.
     (labels ((check (combination)
                (dolist (item combination)
@@ -283,12 +279,6 @@ one of the symbol, and then the current one."
 ;;; Dependencies: (AND/OR/NOT item...), where an item is another of those, or a
 ;;; reference to a test.
 
-(define-condition not-run (meridian:test-skip) ()
-  (:documentation "A test is skipped before any of it has run."))
-
-(defun not-run (control &rest arguments)
-  (error 'not-run :reason (apply #'format nil control arguments)))
-
 (defun logical-p (item)
   (and (consp item) (member (first item) '(:and :or :not))))
 
@@ -329,16 +319,6 @@ one of the symbol, and then the current one."
       (if (parent test)
           (list :and own (dependencies (parent test)))
           own))))
-
-(defun outcome (result)
-  "What Parachute calls the status of RESULT."
-  (cond ((null result) :unknown)
-        ((not (meridian:passed-p result)) :failed)
-        ((and (eq (meridian:result-status result) :skipped)
-              (or (not (typep result 'meridian:test-result))
-                  (typep (meridian:result-condition result) 'not-run)))
-         :skipped)
-        (t :passed)))
 
 (defun run-dependencies (item)
   (if (listp item)

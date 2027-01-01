@@ -9,8 +9,7 @@
 ;;;; Deliberate deviations:
 ;;;;   * RUN returns a meridian RUN-RESULT, not a list of 5am result objects.
 ;;;;     RESULTS-STATUS, EXPLAIN and ! all accept it.
-;;;;   * :DEPENDS-ON is accepted and ignored; meridian has no test
-;;;;     dependencies yet.
+;;;;   * A circular dependency is an error in one of its tests, not in RUN.
 ;;;;   * *DEFAULT-TEST-COMPILATION-TIME* is accepted and ignored; meridian
 ;;;;     always compiles at definition time.
 
@@ -30,7 +29,7 @@
            #:! #:!! #:!!!
            #:*run-test-when-defined* #:*debug-on-error* #:*debug-on-failure*
            #:*on-error* #:*on-failure* #:*verbose-failures* #:*print-names*
-           #:results-status))
+           #:results-status #:circular-dependency))
 
 (in-package #:fiveam)
 
@@ -69,10 +68,47 @@
 ;;; ------------------------------------------------------------------
 ;;; Tests.  5am's tests are not funcallable, which is meridian's default.
 
+(define-condition circular-dependency (error)
+  ((test-case :initarg :test-case))
+  (:report (lambda (condition stream)
+             (format stream "~s depends on itself, through other tests."
+                     (slot-value condition 'test-case)))))
+
+(defun dependency-outcome (name)
+  "Run the test NAME, unless it has run already, and tell how it ended."
+  (meridian-compat:outcome (or (meridian:ensure-test name)
+                               (error 'circular-dependency :test-case name))))
+
+(defun satisfied-p (dependency)
+  "DEPENDENCY is the name of a test, or (AND/OR/NOT/:BEFORE dependency...).
+This runs only as many tests as it takes to know."
+  (if (symbolp dependency)
+      (or (null dependency)
+          (eq :passed (dependency-outcome dependency)))
+      (destructuring-bind (operator . dependencies) dependency
+        (case operator
+          (and (every #'satisfied-p dependencies))
+          (or (some #'satisfied-p dependencies))
+          (not (notany #'satisfied-p dependencies))
+          ;; Only the order matters, unless one fails.
+          (:before (notany (lambda (name) (eq :failed (dependency-outcome name)))
+                           dependencies))
+          (t (error "Invalid :DEPENDS-ON, which should start with AND, OR, NOT or ~
+                     :BEFORE: ~s" dependency))))))
+
+(defun call-with-dependency (dependency thunk)
+  (unless (satisfied-p dependency)
+    (meridian-compat:not-run "Dependencies not satisfied: ~s" dependency))
+  (funcall thunk))
+
 (defun %expand-test (name-spec body)
   (multiple-value-bind (name options) (meridian-compat:parse-name-with-args name-spec)
-    (let ((suite (getf options :suite))
-          (fixture (getf options :fixture)))
+    (let* ((suite (getf options :suite))
+           (fixture (getf options :fixture))
+           (dependency (getf options :depends-on))
+           (form (if fixture
+                     `(with-fixture ,fixture () ,@body)
+                     `(progn ,@body))))
       `(progn
          (meridian:register-test
           ',name
@@ -80,9 +116,12 @@
                      meridian:*suite*)
           :location (meridian:here)
           :function (lambda ()
-                      ,(if fixture
-                           `(with-fixture ,fixture () ,@body)
-                           `(progn ,@body))))
+                      ,(if dependency
+                           `(call-with-dependency ',dependency (lambda () ,form))
+                           form)))
+         ,@(when dependency
+             `((meridian-compat:run-one-at-a-time
+                (meridian:test-suite-name (meridian:find-test ',name)))))
          (when *run-test-when-defined* (run! ',name))
          ',name))))
 

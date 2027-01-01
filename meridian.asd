@@ -44,7 +44,7 @@
   :pathname "src/" :components ((:file "parallel")))
 
 (defsystem "meridian/compat"
-  :description "Runtime shared by the stefil-shaped compatibility layers."
+  :description "Runtime shared by the compatibility layers."
   :license "MIT" :depends-on ("meridian")
   :pathname "src/compat/" :components ((:file "support")))
 
@@ -70,7 +70,7 @@
 
 (defsystem "meridian/parachute"
   :description "Parachute's API, on meridian."
-  :license "MIT" :depends-on ("meridian" "uiop")
+  :license "MIT" :depends-on ("meridian" "meridian/compat" "uiop")
   :pathname "src/compat/" :components ((:file "parachute")))
 
 (defsystem "meridian/test"

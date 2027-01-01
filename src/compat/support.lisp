@@ -1,4 +1,4 @@
-;;;; compat/support.lisp --- Runtime shared by the stefil-shaped layers.
+;;;; compat/support.lisp --- Runtime shared by the compatibility layers.
 ;;;;
 ;;;; Stefil, fiasco and 5am all have an *explicit* suite hierarchy, where
 ;;;; meridian's own is package-as-suite.  They are reconciled here by naming
@@ -12,7 +12,8 @@
            #:register-suite #:suite-path-of #:expand-define-test-package
            #:expand-deftest
            #:*last-result* #:note-result #:statistics #:describe-failures
-           #:failed-test-names #:run-designator))
+           #:failed-test-names #:run-designator
+           #:not-run #:outcome #:run-one-at-a-time))
 
 (in-package #:meridian-compat)
 
@@ -114,6 +115,34 @@ suite *is* a package in meridian, nothing else is needed."
     `(progn
        (defpackage ,name ,@options)
        ',name)))
+
+;;; ------------------------------------------------------------------
+;;; Tests that depend on others.
+
+(define-condition not-run (meridian:test-skip) ()
+  (:documentation "A test is skipped before any of it has run."))
+
+(defun not-run (control &rest arguments)
+  (error 'not-run :reason (apply #'format nil control arguments)))
+
+(defun outcome (result)
+  "What RESULT means to those that depend on it: :PASSED, :FAILED, :SKIPPED, or
+:UNKNOWN if there is none.  A test that ran and called SKIP has passed."
+  (cond ((null result) :unknown)
+        ((not (meridian:passed-p result)) :failed)
+        ((and (eq (meridian:result-status result) :skipped)
+              (or (not (typep result 'meridian:test-result))
+                  (typep (meridian:result-condition result) 'not-run)))
+         :skipped)
+        (t :passed)))
+
+(meridian:define-fixture one-at-a-time ()
+  (let ((meridian:*parallel-map* nil))
+    (meridian:call-next)))
+
+(defun run-one-at-a-time (suite)
+  "Keep :JOBS from running the tests of SUITE at once."
+  (pushnew 'one-at-a-time (meridian:suite-once-fixtures suite)))
 
 ;;; ------------------------------------------------------------------
 ;;; Result bookkeeping, for *LAST-TEST-RESULT* and friends.

@@ -92,6 +92,39 @@
   (signals (error "wanted ~d error" 1) (error "one"))
   (signals (error "wanted ~d error" 1) :none))
 
+;;; Dependencies
+
+(defvar *trace* '())
+(defmacro noting (name &body body) `(progn (push ',name *trace*) ,@body))
+
+(def-suite* mc-dependencies)
+(test (on-later :depends-on later) (noting on-later (pass)))
+(test later (noting later (pass)))
+(test good (noting good (pass)))
+(test bad (noting bad (fail)))
+(test skips (skip "not today"))
+(test (on-good :depends-on good) (noting on-good (pass)))
+(def-test on-bad (:depends-on bad) (noting on-bad (pass)))
+(def-test on-on-bad (:depends-on on-bad) (noting on-on-bad (pass)))
+(def-test on-not-bad (:depends-on (not bad)) (noting on-not-bad (pass)))
+(def-test on-not-on-bad (:depends-on (not on-bad)) (noting on-not-on-bad (pass)))
+(def-test on-skips (:depends-on skips) (noting on-skips (pass)))
+(def-test on-and (:depends-on (and good bad)) (noting on-and (pass)))
+(def-test on-and-lazily (:depends-on (and bad good)) (noting on-and-lazily (pass)))
+(def-test on-or (:depends-on (or bad good)) (noting on-or (pass)))
+(def-test on-or-lazily (:depends-on (or good bad)) (noting on-or-lazily (pass)))
+(def-test on-nested (:depends-on (and good (not (and good bad))))
+  (noting on-nested (pass)))
+(def-test after-good (:depends-on (:before good later)) (noting after-good (pass)))
+(def-test after-bad (:depends-on (:before bad)) (noting after-bad (pass)))
+(def-test after-on-bad (:depends-on (:before on-bad)) (noting after-on-bad (pass)))
+
+(def-suite* mc-bad-dependencies)
+(def-test circular-1 (:depends-on circular-2) (noting never (pass)))
+(def-test circular-2 (:depends-on circular-1) (noting never (pass)))
+(def-test on-missing (:depends-on no-such-test) (noting never (pass)))
+(def-test on-nonsense (:depends-on (xor good bad)) (noting never (pass)))
+
 ;;; ------------------------------------------------------------------
 ;;; IN-SUITE and DEF-SUITE* set a global, exactly as they do in the
 ;;; originals.  Reset it before defining our own tests, or they would land
@@ -278,3 +311,68 @@ layer's progress reporter must not print the tail twice."
 (deftest 5am-run-bang-returns-a-boolean ()
   (is (eq t (quietly (5am:run! '(mc-5am::mc-adds)))))
   (is (eq nil (quietly (5am:run! '(mc-fiasco::fails))))))
+
+(defun run-5am-dependent (name)
+  "Returns the status of the test NAME, and what ran in order."
+  (setf mc-5am::*trace* '())
+  (let ((run (quietly (5am:run name))))
+    (values (meridian:result-status
+             (find name (meridian:all-test-results run) :key #'meridian:result-name))
+            (reverse mc-5am::*trace*)
+            run)))
+
+(deftest 5am-dependencies ()
+  (skip-in-a-worker)
+  (loop for (name status . trace)
+          in '((mc-5am::on-later :passed mc-5am::later mc-5am::on-later)
+               (mc-5am::on-good :passed mc-5am::good mc-5am::on-good)
+               (mc-5am::on-bad :skipped mc-5am::bad)
+               (mc-5am::on-on-bad :skipped mc-5am::bad)
+               (mc-5am::on-not-bad :passed mc-5am::bad mc-5am::on-not-bad)
+               (mc-5am::on-not-on-bad :passed mc-5am::bad mc-5am::on-not-on-bad)
+               (mc-5am::on-skips :passed mc-5am::on-skips)
+               (mc-5am::on-and :skipped mc-5am::good mc-5am::bad)
+               (mc-5am::on-and-lazily :skipped mc-5am::bad)
+               (mc-5am::on-or :passed mc-5am::bad mc-5am::good mc-5am::on-or)
+               (mc-5am::on-or-lazily :passed mc-5am::good mc-5am::on-or-lazily)
+               (mc-5am::on-nested :passed
+                mc-5am::good mc-5am::bad mc-5am::on-nested)
+               (mc-5am::after-good :passed
+                mc-5am::good mc-5am::later mc-5am::after-good)
+               (mc-5am::after-bad :skipped mc-5am::bad)
+               (mc-5am::after-on-bad :passed mc-5am::bad mc-5am::after-on-bad))
+        do (subtest name
+             (multiple-value-bind (actual-status actual-trace) (run-5am-dependent name)
+               (is (eq status actual-status))
+               (is (equal trace actual-trace)))))
+  ;; What it depends on is part of the run.
+  (is-not (5am:results-status (nth-value 2 (run-5am-dependent 'mc-5am::on-bad)))))
+
+(deftest 5am-impossible-dependencies ()
+  (skip-in-a-worker)
+  (dolist (name '(mc-5am::circular-1 mc-5am::on-missing mc-5am::on-nonsense))
+    (subtest name
+      (multiple-value-bind (status trace run) (run-5am-dependent name)
+        (declare (ignore status))
+        (is-not (meridian:passed-p run))
+        (is-not (member 'mc-5am::never trace)))))
+  (is (search "CIRCULAR-1 depends on itself"
+              (with-output-to-string (stream)
+                (meridian:print-report
+                 (nth-value 2 (run-5am-dependent 'mc-5am::circular-1)) stream)))))
+
+(deftest 5am-dependencies-in-a-suite ()
+  "Each test runs once, whatever the order, and :JOBS does not interfere."
+  (skip-in-a-worker)
+  (loop for seed from 1 to 5
+        do (subtest seed
+             (setf mc-5am::*trace* '())
+             (let ((names (mapcar #'meridian:result-name
+                                  (meridian:all-test-results
+                                   (run-quietly "MC-DEPENDENCIES"
+                                                :seed seed :shuffle t :jobs 4))))
+                   (trace (reverse mc-5am::*trace*)))
+               (is (= 19 (length names) (length (remove-duplicates names))))
+               (is (= 13 (length trace) (length (remove-duplicates trace))))
+               (is (< (position 'mc-5am::later trace)
+                      (position 'mc-5am::on-later trace)))))))
