@@ -79,6 +79,21 @@
   (with-fixture with-seven ()
     (is (= 7 seven))))
 
+(def-fixture with-number (number &key (plus 0))
+  (let ((total (+ number plus)))
+    (&body)))
+
+(defvar *three* 3)
+
+(test (mc-named-fixture :fixture with-seven)
+  (is (= 7 seven)))
+
+(test (mc-fixture-arguments :fixture (with-number *three* :plus 1))
+  (is (= 4 total)))
+
+(def-test mc-def-test-fixture (:fixture (with-number 5))
+  (is (= 5 total)))
+
 (test mc-property
   (for-all ((x (gen-integer :min 0 :max 10)))
     (is (<= 0 x 10))))
@@ -266,6 +281,14 @@ meridian's own default."
 visible to the test.  A closure-based fixture would not be -- stefil's are
 closures, 5am's are not, and the two layers differ accordingly."
   (is (meridian:passed-p (quietly (5am:run '(mc-5am::mc-fixture))))))
+
+(deftest 5am-fixture-option-takes-arguments ()
+  "They are evaluated, when the test runs."
+  (let ((run (quietly (5am:run '(mc-5am::mc-named-fixture
+                                 mc-5am::mc-fixture-arguments
+                                 mc-5am::mc-def-test-fixture)))))
+    (is (meridian:passed-p run))
+    (is (= 3 (meridian:count-of run :passed)))))
 
 (deftest 5am-for-all-runs-num-trials-checks ()
   (let* ((fiveam:*num-trials* 7)

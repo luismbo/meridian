@@ -107,7 +107,9 @@ This runs only as many tests as it takes to know."
            (fixture (getf options :fixture))
            (dependency (getf options :depends-on))
            (form (if fixture
-                     `(with-fixture ,fixture () ,@body)
+                     (destructuring-bind (fixture-name &rest arguments)
+                         (if (listp fixture) fixture (list fixture))
+                       `(with-fixture ,fixture-name ,arguments ,@body))
                      `(progn ,@body))))
       `(progn
          (meridian:register-test

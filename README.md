@@ -419,7 +419,7 @@ a second test of the same name warns, though reloading a file does not.
 Feature-complete against the original plan: core, source locations, output
 capture, exporters, all six compatibility layers, composable fixtures,
 timeouts, rerun-failed and parallel execution. `(asdf:test-system "meridian")`
-runs 178 tests over 571 checks on SBCL in about six seconds, with a clean
+runs 179 tests over 573 checks on SBCL in about six seconds, with a clean
 compile and no dependencies in the core.
 
 Writing the compatibility layers added eleven things to the public API, which
