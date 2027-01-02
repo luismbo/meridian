@@ -9,12 +9,21 @@
 ;;;; definition site, identically for every call site.  It must be emitted
 ;;;; into the expansion so the compiler expands it at the call site -- which
 ;;;; is what HERE does.
+;;;;
+;;;; CCL tells macros where they are too, or at least what they are in.  ECL,
+;;;; ABCL and Miser only know the toplevel form, and the rest nothing.  So there
+;;;; the check is looked for: in what is known to enclose it, or else in the
+;;;; definition of the test.
 
 (in-package #:meridian)
 
 (defstruct (location (:constructor %make-location))
   (file nil)
+  ;; What the implementation knows: an object of SBCL's, or else an offset in the
+  ;; file, of the form itself or one around it.
   (native nil)
+  ;; What to look for, if that does not say it all.
+  (form nil)
   (package-name nil)
   (line nil)
   (column nil)
@@ -24,15 +33,53 @@
   (definition-package nil)
   (resolved-p nil))
 
+(defvar *load-pathname-outside-test* :none
+  "The value of *LOAD-PATHNAME* when the current test was started.")
+
 (defmacro here ()
   "Expand to a LOCATION for this very form.  Must appear in a macroexpansion."
   #+sbcl
   `(%make-location :native (sb-c:source-location)
                    :package-name ,(package-name *package*))
   #-sbcl
-  `(%make-location :file ,(let ((p (or *compile-file-pathname* *load-pathname*)))
-                            (and p (namestring p)))
-                   :package-name ,(package-name *package*)))
+  (multiple-value-bind (file position) (compiler-position)
+    `(%make-location :file ,(or file (file-being-read))
+                     :native ,position
+                     :package-name ,(package-name *package*))))
+
+#-sbcl
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun file-being-read ()
+    "The name of the file being compiled or loaded, or NIL."
+    (let ((file (or *compile-file-pathname*
+                    ;; An interpreter may expand a macro only when the test
+                    ;; runs.  Then this is the file that is running the tests.
+                    (unless (eq *load-pathname* *load-pathname-outside-test*)
+                      *load-pathname*))))
+      (and file (namestring file))))
+
+  (defun compiler-position ()
+    "The file being compiled or loaded, and an offset in it, as far as known.
+To be called while expanding a macro."
+    (multiple-value-bind (file position)
+        (ignore-errors
+         #+ccl (let ((note ccl::*nx-current-note*))
+                 (when (and note (ccl:source-note-filename note))
+                   ;; It may be a logical pathname, such as home:foo.lisp.
+                   (values (ccl:native-translated-namestring
+                            (ccl:source-note-filename note))
+                           (ccl:source-note-start-pos note))))
+         #+ecl (values (car ext:*source-location*) (cdr ext:*source-location*))
+         ;; While loading a source file these are about another one.
+         #+abcl (when *compile-file-pathname*
+                  (values sys:*source* sys:*source-position*))
+         #+miser (miser-ext:compiler-source-location)
+         #-(or ccl ecl abcl miser) nil)
+      (if (and file (integerp position)
+               (typep file '(or string pathname))
+               (ignore-errors (probe-file file)))
+          (values (namestring file) position)
+          nil))))
 
 ;;; Cheap identity, available without resolving (so without reading a file).
 
@@ -49,14 +96,14 @@
     (and native
          (list (sb-c:definition-source-location-toplevel-form-number native)
                (sb-c:definition-source-location-form-number native))))
-  #-sbcl (progn location nil))
+  #-sbcl (location-native location))
 
 ;;; ------------------------------------------------------------------
 ;;; Reading a source file back, recording where each list started.
 
 (defun file-text (file)
   (handler-case
-      (with-open-file (s file :external-format :utf-8)
+      (with-open-file (s file :external-format *utf-8*)
         (let ((text (make-string (file-length s))))
           (subseq text 0 (read-sequence text s))))
     (error () nil)))
@@ -108,6 +155,7 @@ stand for any number of conses."
        #\# #\. (read-without-evaluating
                 (lambda (offset) (unless exact-end (setf exact-end offset)))))
       (dotimes (i n) (read stream))
+      (clrhash table)
       (setf exact-end nil)
       (let ((form (read stream)))
         (values form table exact-end)))))
@@ -131,6 +179,93 @@ stand for any number of conses."
         (incf line)
         (setf bol (1+ i))))
     (values line (1+ (- limit bol)))))
+
+;;; ------------------------------------------------------------------
+;;; Looking for a check in the text, by what it says.
+
+(defun character-offset (text bytes)
+  "Where in TEXT is what was at the offset BYTES in the UTF-8 file it is from?"
+  (loop for index from 0 below (length text)
+        for code = (char-code (char text index))
+        while (plusp bytes)
+        do (decf bytes (cond ((< code #x80) 1) ((< code #x800) 2)
+                             ((< code #x10000) 3) (t 4)))
+        finally (return index)))
+
+(defun same-form-p (a b)
+  "Might A and B have been read from the same text?"
+  (cond ((consp a) (and (consp b)
+                        (same-form-p (car a) (car b))
+                        (same-form-p (cdr a) (cdr b))))
+        ((symbolp a) (or (eq a b)
+                         ;; Uninterned ones are new each time.
+                         (and a b (symbolp b)
+                              (null (symbol-package a)) (null (symbol-package b)))))
+        ((stringp a) (and (stringp b) (string= a b)))
+        ((or (numberp a) (characterp a)) (eql a b))
+        ((vectorp a) (and (vectorp b) (= (length a) (length b))
+                          (every #'same-form-p a b)))
+        (t (equalp a b))))
+
+(defun own-macro-p (operator)
+  (and operator (symbolp operator)
+       (or (macro-function operator) (compiler-macro-function operator))
+       (not (eq (symbol-package operator) (find-package '#:common-lisp)))))
+
+(defun same-beginning-p (a b)
+  "Is one of the lists A and B the beginning of the other?"
+  (loop while (and (consp a) (consp b))
+        always (same-form-p (pop a) (pop b))))
+
+(defun find-check (form table)
+  "The offset in TABLE of the one check that recorded FORM, or NIL if there is
+none or several.  FORM is either the whole check or, as for (IS form), only its
+first argument."
+  (flet ((look (form)
+           (let ((found '()) (arguments '()))
+             (maphash (lambda (list start)
+                        (cond ((same-form-p form list)
+                               (push start found))
+                              ((and (own-macro-p (first list))
+                                    (consp (rest list))
+                                    (same-form-p form (second list)))
+                               (push start found)
+                               (let ((argument (gethash (second list) table)))
+                                 (when argument (push argument arguments))))))
+                      table)
+             (set-difference found arguments))))
+    (let ((found (or (look form)
+                     ;; (IS-NOT form) records (NOT form).
+                     (and (consp form) (eq 'not (first form)) (look (second form)))
+                     ;; Some leave out a description, or add a default.
+                     (and (consp form)
+                          (loop for list being the hash-keys of table
+                                  using (hash-value start)
+                                when (and (own-macro-p (first list))
+                                          (same-beginning-p form list))
+                                  collect start)))))
+      (and found (null (rest found)) (first found)))))
+
+(defun resolve-by-searching (location text start)
+  "Set LOCATION to where its form is in the toplevel form of TEXT that begins at
+or after START, or else to that toplevel form."
+  (multiple-value-bind (toplevel table)
+      (read-toplevel-form (subseq text start) 0 (location-package-name location))
+    (or (resolve-to-check location text start table)
+        (let ((offset (gethash toplevel table)))
+          (when offset
+            (set-line-and-column location text (+ start offset)))))))
+
+(defun resolve-to-check (location text start table)
+  "TABLE has the offsets from START of the lists that LOCATION's form is in."
+  (let ((offset (and (location-form location)
+                     (find-check (location-form location) table))))
+    (when offset
+      (set-line-and-column location text (+ start offset)))))
+
+(defun set-line-and-column (location text offset)
+  (setf (values (location-line location) (location-column location))
+        (line-and-column text offset)))
 
 ;;; ------------------------------------------------------------------
 ;;; Fallback: find the definition of the test textually.  Not exact, but every
@@ -175,10 +310,10 @@ does not."
 
 (defun definition-line (text name package-name)
   "The line in TEXT of the likeliest definition of the test NAME, made while
-the package was PACKAGE-NAME, or NIL."
+the package was PACKAGE-NAME, or NIL.  Also returns its offset."
   (let ((name (string name))
         (package (find-package (or package-name :cl-user)))
-        (best nil) (best-rank nil)
+        (best nil) (best-rank nil) (offset nil)
         ;; Until an IN-PACKAGE says otherwise.
         (here-p t))
     (loop for number from 1
@@ -196,13 +331,16 @@ the package was PACKAGE-NAME, or NIL."
                      (when (and here-p (string-equal defined name))
                        (let ((rank (definition-rank operator (< start open))))
                          (when (and rank (or (null best) (< rank best-rank)))
-                           (setf best number best-rank rank)))))))
+                           (setf best number best-rank rank offset open)))))))
           while end)
-    best))
+    (values best offset)))
 
 (defun note-definition (location test-location)
   "Let LOCATION fall back to the line of the test that TEST-LOCATION is of, if
-that is in the same file."
+that is in the same file, or if LOCATION does not know its file."
+  (when (and location test-location (null (location-source-file location)))
+    (setf (location-file location) (location-source-file test-location)
+          (location-package-name location) (location-package-name test-location)))
   (when (and location test-location
              (null (location-definition location))
              (equal (location-source-file location)
@@ -228,9 +366,17 @@ Never signals: an unresolvable location is still a usable one."
              (null (location-line location)))
     (let ((text (file-text (location-file location))))
       (when text
-        (setf (location-line location)
-              (definition-line text (location-definition location)
-                               (location-definition-package location)))))))
+        (multiple-value-bind (line offset)
+            (definition-line text (location-definition location)
+                             (location-definition-package location))
+          (when line
+            (setf (location-line location) line)
+            ;; Keep to that line unless the check itself is found.
+            (when (location-form location)
+              (let ((table (nth-value 1 (read-toplevel-form
+                                         (subseq text offset) 0
+                                         (location-package-name location)))))
+                (resolve-to-check location text offset table)))))))))
 
 (defun %resolve (location)
   #+sbcl
@@ -250,13 +396,19 @@ Never signals: an unresolvable location is still a usable one."
                        (offset (if (and exact
                                         (or (null exact-end) (< exact exact-end)))
                                    exact
-                                   (gethash form table))))
+                                   (or (and (location-form location)
+                                            (find-check (location-form location) table))
+                                       (gethash form table)))))
                   (when offset
                     (multiple-value-bind (line column) (line-and-column text offset)
                       (setf (location-line location) line
                             (location-column location) column)))))))))))
   #-sbcl
-  nil)
+  (let ((position (location-native location))
+        (text (and (location-native location) (file-text (location-file location)))))
+    (when text
+      (let ((start #+ecl position #-ecl (character-offset text position)))
+        (resolve-by-searching location text start)))))
 
 (defun location-string (location)
   "A short, editor-clickable rendering, or NIL if we know nothing."

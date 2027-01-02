@@ -10,8 +10,8 @@
 (deftest checks
   (ok (= 1 1))
   (ok (= 1 2) "100% wrong")
-  (ng (= 1 2))
-  (ng (= 1 1))
+  (ng (= 2 1))
+  (ng (= 2 2))
   (fail "Oops.")
   (pass "Fine."))
 
@@ -143,16 +143,17 @@
   (is (eq :passed (meridian:result-status (rove-result 'mc-rove::predicates)))))
 
 (deftest rove-checks-know-their-line ()
-  (needs-exact-locations)
   (let ((lines (mapcar (lambda (check)
                          (let ((location (meridian:result-location check)))
                            (and location
                                 (meridian:location-line
                                  (meridian:resolve-location location)))))
                        (meridian:result-assertions (rove-result 'mc-rove::checks)))))
-    (is (every #'integerp (butlast lines)))
-    (is (equal '(0 1 2 3 4)
-               (mapcar (lambda (line) (- line (first lines))) (butlast lines))))))
+    (is (every #'integerp (subseq lines 0 4)))
+    ;; FAIL is a function with a compiler macro, which some do not expand.
+    (is (equal (if (fifth lines) '(0 1 2 3 4) '(0 1 2 3))
+               (loop for line in (butlast lines)
+                     when line collect (- line (first lines)))))))
 
 (deftest rove-goes-on-after-an-error-in-a-check ()
   (let ((result (rove-result 'mc-rove::goes-on-after-errors)))

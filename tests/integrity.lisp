@@ -52,12 +52,14 @@ attribution without a context, and those that change the test registry."
     (is-not (meridian:passed-p run))))
 
 (deftest a-failure-in-a-spawned-thread-fails-its-test ()
+  (needs-threads)
   (skip-in-a-worker)
   (let ((result (only-test (integrity 'fails-in-a-thread))))
     (is (eq :failed (meridian:result-status result)))
     (is (= 1 (length (meridian:result-assertions result))))))
 
 (deftest a-pass-in-a-spawned-thread-is-counted ()
+  (needs-threads)
   (skip-in-a-worker)
   (let ((result (only-test (integrity 'passes-in-a-thread))))
     (is (eq :passed (meridian:result-status result)))
@@ -166,7 +168,8 @@ either, and becomes a result of its own."
      (is (= 0 (warnings-from-loading path)))
      (is (= 0 (warnings-from-loading path))))))
 
-#+sbcl
+;; Others do not know where a test is that is loaded from source.
+#+(or sbcl ecl miser)
 (deftest two-tests-of-one-name-in-a-file-are-reported ()
   (call-with-test-file
    "meridian-twice.lisp"
@@ -191,14 +194,14 @@ either, and becomes a result of its own."
 (deftest context-by-test-lambda ()
   (in-thread (test-lambda () (is (= 1 2)))))
 
-#-miser
+#-(or miser clisp)
 (deftest context-by-default-bindings ()
   (let ((bordeaux-threads:*default-special-bindings*
           (acons 'meridian:*test-context* meridian:*test-context*
                  bordeaux-threads:*default-special-bindings*)))
     (in-thread (lambda () (is (= 1 2))))))
 
-#-miser
+#-(or miser clisp)
 (deftest context-by-default-bindings-2 ()
   (let ((bordeaux-threads-2:*default-special-bindings*
           (acons 'meridian:*test-context* meridian:*test-context*
@@ -218,7 +221,7 @@ either, and becomes a result of its own."
 
 (deftest a-passed-on-context-attributes-exactly ()
   "Including under :JOBS, where these run at once."
-  #+miser (skip "needs bordeaux-threads")
+  #+(or miser clisp) (skip "needs bordeaux-threads")
   (let* ((names '(mr-integrity::context-by-test-lambda
                   mr-integrity::context-by-default-bindings
                   mr-integrity::context-by-default-bindings-2
@@ -231,6 +234,7 @@ either, and becomes a result of its own."
                        results)))))
 
 (deftest expected-failures-cross-threads-with-the-context ()
+  (needs-threads)
   (is (eq :expected-failure
           (meridian:result-status
            (only-test (integrity 'context-carries-expected-failures)))))
@@ -239,6 +243,7 @@ either, and becomes a result of its own."
            (only-test (integrity 'context-is-restored-after-expected-failures))))))
 
 (deftest a-foreign-thread-never-enters-the-debugger ()
+  (needs-threads)
   (dolist (policy '(:debug :abort-test))
     (is (eq :failed (meridian:result-status
                      (only-test (integrity 'context-by-test-lambda
@@ -286,6 +291,7 @@ whose check fails once the second is running; the second waits for it."
       (mapc #'meridian:remove-test names))))
 
 (deftest a-late-check-is-not-blamed-on-the-next-test ()
+  (needs-threads)
   (call-with-late-check
    (lambda (names)
      (let* ((run (run-quietly names))
@@ -298,6 +304,7 @@ whose check fails once the second is running; the second waits for it."
                    (princ-to-string (meridian:result-condition extra))))))))
 
 (deftest a-check-after-the-run-warns ()
+  (needs-threads)
   (skip-in-a-worker)
   (let ((context nil)
         (name 'mr-integrity::leaks-its-context))
@@ -361,6 +368,7 @@ whose check fails once the second is running; the second waits for it."
 
 (deftest an-error-in-a-thread-errors-its-test ()
   "Joined or not, and under :JOBS too."
+  (needs-threads)
   (let ((results (meridian:all-test-results
                   (run-quietly '(mr-integrity::breaks-in-a-joined-thread
                                  mr-integrity::breaks-in-a-stray-thread
@@ -372,12 +380,14 @@ whose check fails once the second is running; the second waits for it."
     (is (eq :passed (meridian:result-status (third results))))))
 
 (deftest an-error-in-a-thread-without-context-errors-the-only-test ()
+  (needs-threads)
   (skip-in-a-worker)
   (when meridian::*someone-watching* (skip "goes to the debugger instead"))
   (is (broken-on-purpose-p
        (only-test (integrity 'breaks-in-a-thread-without-context)))))
 
 (deftest an-ambiguous-thread-error-still-fails-the-run ()
+  (needs-threads)
   (skip-in-a-worker)
   (when meridian::*someone-watching* (skip "goes to the debugger instead"))
   (let* ((run (run-quietly '(mr-integrity::breaks-in-a-thread-without-context

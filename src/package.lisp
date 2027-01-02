@@ -44,7 +44,7 @@
 
    ;; conditions and restarts
    #:abort-test #:test-failure #:assertion-failed #:test-skip #:skip-reason
-   #:test-timed-out #:timeout-seconds
+   #:test-timed-out #:timeout-seconds #:call-with-timeout
    #:failure-form #:failure-location #:failure-values #:failure-description
 
    ;; results

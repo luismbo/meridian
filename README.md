@@ -53,17 +53,22 @@ and each argument's value is reported.
 
 ## What it does differently
 
-**Exact assertion lines.** On SBCL a failure resolves to the line and
-column of the `is` form itself, not the `deftest` around it. The
-mechanism is `(sb-c:source-location)` emitted *into* the macroexpansion —
-inside a macro's body it would capture the macro's own definition site —
-giving a subform-precise form number, which `sb-di:form-number-translations`
-walks back to the exact subform. Resolution is lazy: a passing run never
-reads a source file. If a `#.` in the same toplevel form comes first, only
-the line of that toplevel form is known, unless it just names a variable.
-Other implementations report the line where the test is defined, which they
-find by searching the file for its name, or only the file for a check in a
-function from another file.
+**Exact assertion lines.** A failure resolves to the line and column of the
+`is` form itself, not the `deftest` around it. On SBCL the mechanism is
+`(sb-c:source-location)` emitted *into* the macroexpansion — inside a macro's
+body it would capture the macro's own definition site — giving a
+subform-precise form number, which `sb-di:form-number-translations` walks back
+to the exact subform. Resolution is lazy: a passing run never reads a source
+file.
+
+CCL has source notes, which usually say as much. ECL, ABCL and Miser only know
+the toplevel form, and CLISP nothing, so there the check is looked for: the
+toplevel form, or else the definition of the test, is read back and searched
+for the form that the check recorded. SBCL and CCL do that too when they have
+to, as after a `#.`. If the same check is there twice, or not at all because a
+macro made it, you get the line of the toplevel form or of the test instead.
+For a check in a function outside the test, CLISP, and ABCL when it loads
+source, report the line of the test, or only the file if it is another.
 
 **Output captured per test.** `*standard-output*`, `*error-output*` and
 `*trace-output*` are bound per test and surfaced only on failure.
@@ -206,10 +211,12 @@ what a given suite will get.
 ```
 
 A test that overruns is `:timed-out`, which is a distinct status: it counts
-separately in the summary and exports as a JUnit `<error>`. Implemented with
-a timer on SBCL; other implementations warn once and ignore it. The clock
-stops while the test, or a thread with its [context](#checks-in-other-threads),
-is in the debugger, so you can take your time there.
+separately in the summary and exports as a JUnit `<error>`. It is implemented
+with a timer on SBCL, and with a thread that interrupts the test on CCL, ECL,
+ABCL and Miser; CLISP warns once and ignores it. The clock stops while the
+test, or a thread with its [context](#checks-in-other-threads), is in the
+debugger, so you can take your time there. (On CCL it goes on during a `break`,
+but a test does not time out while in one.)
 
 Every run records its seed and its failures in `*state-file*`
 (`.meridian-state` by default), so a failure in CI can be rerun locally from
@@ -288,7 +295,8 @@ reports `plain`, `summary`, `largescale`, `quiet` and `interactive`, and returns
 a meridian `run-result`, which `status`, `results`, `results-with-status` and
 `tests-with-status` accept. The classes of results and `eval-in-context` do not
 exist, so neither do reports, checks or `:test-class`es of one's own;
-`interactive` offers meridian's restarts; and `*abort-on-timeout-p*` needs SBCL.
+`interactive` offers meridian's restarts; and `*abort-on-timeout-p*` does nothing
+on CLISP.
 
 A package-inferred system finds the Rove or Parachute layer only if ASDF knows
 that it provides the package, so put the one you need in the `.asd` file, before
@@ -419,25 +427,28 @@ a second test of the same name warns, though reloading a file does not.
 Feature-complete against the original plan: core, source locations, output
 capture, exporters, all six compatibility layers, composable fixtures,
 timeouts, rerun-failed and parallel execution. `(asdf:test-system "meridian")`
-runs 179 tests over 573 checks on SBCL in about six seconds, with a clean
+runs 183 tests over 585 checks on SBCL in about six seconds, with a clean
 compile and no dependencies in the core.
 
-Writing the compatibility layers added eleven things to the public API, which
-was the reason to write them: `*suite*` (explicit hierarchies),
-`register-test` (the low-level definition entry point),
-`with-expected-failures` and the `:expected-failure` status,
-`suite-once-fixtures`, `with-form-values` (what `is` knows about a form, without
-the check), `call-recording-errors`, `ensure-test` and `find-result` (for tests
-that need others to have run), `:part-of` in `register-test` (for tests that
-others run as subtests), and the reporter
-toolkit — `print-report`, `print-failure-detail`, `print-value-table` and
-friends — that any custom reporter needs.
+Writing the compatibility layers added twelve things to the public API, which
+was the reason to write them: `*suite*` (explicit hierarchies), `register-test`
+(the low-level definition entry point), `with-expected-failures` and the
+`:expected-failure` status, `suite-once-fixtures`, `with-form-values` (what
+`is` knows about a form, without the check), `call-recording-errors`,
+`ensure-test` and `find-result` (for tests that need others to have run),
+`call-with-timeout`, `:part-of` in `register-test` (for tests that others run
+as subtests), and the reporter toolkit — `print-report`,
+`print-failure-detail`, `print-value-table` and friends — that any custom
+reporter needs.
 
-Known limits: exact lines are SBCL-only so far (CCL's source notes are
-unverified); `:timeout` needs SBCL; backtraces on ECL only show natively
-compiled functions if they were compiled with `(debug 3)`; CI covers SBCL,
-CCL, ECL, ABCL and Miser, but not CLISP, which calls any terminal interactive,
-so pass it `:on-failure :continue` in CI; and output from threads a test
+The suite passes on SBCL, CCL, ECL, ABCL, Miser and CLISP, and CI runs all six;
+CLISP skips the tests that need threads or timeouts, and Miser those that need
+bordeaux-threads.
+
+Known limits: `:timeout` and `:jobs` need threads, so neither works on CLISP;
+backtraces on ECL only show natively compiled functions if they were compiled
+with `(debug 3)`; CLISP calls any terminal interactive, so pass it
+`:on-failure :continue` in CI; and output from threads a test
 spawns *itself* escapes capture (its checks need not, see
 [above](#checks-in-other-threads)), because dynamic bindings do not cross
 `make-thread` — the same reason the parallel runner has to hand each worker

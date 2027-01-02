@@ -247,6 +247,7 @@ threads at once."
      result (current-test-result)
      (lambda ()
        (let ((*in-test-thread* t)
+             (*load-pathname-outside-test* *load-pathname*)
              (*running-tests* (cons (test-name test) *running-tests*)))
          (call-with-capture
           capture

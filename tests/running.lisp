@@ -253,18 +253,28 @@ to the condition -- it printed an empty block once."
   (sleep 0.4)
   (continue condition))
 
+(defmacro with-debugger-hooks-in-use (&body body)
+  "With --batch, CCL exits instead of calling a hook."
+  #+ccl `(let ((batch ccl::*batch-flag*))
+           (setf ccl::*batch-flag* nil)
+           (unwind-protect (progn ,@body)
+             (setf ccl::*batch-flag* batch)))
+  #-ccl `(progn ,@body))
+
 (defun run-while-looking (name)
-  (only-test
-   (progv (list meridian::*hook-variable*) (list 'look-for-a-while)
-     (run-fixture-test name :on-failure :debug))))
+  (with-debugger-hooks-in-use
+    (only-test
+     (progv (list meridian::*hook-variable*) (list 'look-for-a-while)
+       (run-fixture-test name :on-failure :debug)))))
 
 (deftest the-clock-stops-in-the-debugger ()
   (needs-timeouts)
   (let ((result (run-while-looking 'is-looked-at-in-the-debugger)))
     (is (eq :failed (meridian:result-status result)))
     (is (= 2 (length (meridian:result-assertions result)))))
-  (is (eq :passed (meridian:result-status
-                   (run-while-looking 'breaks-for-a-while)))))
+  ;; There BREAK does not call a hook.
+  #-ccl (is (eq :passed (meridian:result-status
+                         (run-while-looking 'breaks-for-a-while)))))
 
 (deftest the-clock-restarts-after-the-debugger ()
   (needs-timeouts)
@@ -276,16 +286,17 @@ to the condition -- it printed an empty block once."
   "The error is recorded; what matters is that the test got to its check."
   (needs-timeouts)
   (skip-in-a-worker)
-  (let ((old meridian::*previous-hook*))
+  (let ((old #-ccl meridian::*previous-hook* #+ccl *debugger-hook*))
     (unwind-protect
-         (progn
-           (setf meridian::*previous-hook* 'look-for-a-while)
+         (with-debugger-hooks-in-use
+           (setf #-ccl meridian::*previous-hook* #+ccl *debugger-hook*
+                 'look-for-a-while)
            (let ((result (only-test
                           (run-fixture-test 'waits-for-a-thread-in-the-debugger
                                             :on-failure :debug))))
              (is (eq :errored (meridian:result-status result)))
              (is (= 1 (length (meridian:result-assertions result))))))
-      (setf meridian::*previous-hook* old))))
+      (setf #-ccl meridian::*previous-hook* #+ccl *debugger-hook* old))))
 
 (deftest the-debugger-is-still-known-to-be-disabled-under-a-timeout ()
   (needs-timeouts)

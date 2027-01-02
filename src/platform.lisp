@@ -38,6 +38,12 @@
   #-(or sbcl ccl miser) nil)
 
 ;;; ------------------------------------------------------------------
+;;; Files
+
+(defparameter *utf-8* #-clisp :utf-8 #+clisp charset:utf-8
+  "The :EXTERNAL-FORMAT to read and write files in.")
+
+;;; ------------------------------------------------------------------
 ;;; Backtraces
 
 (defun print-raw-backtrace (stream count)

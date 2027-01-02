@@ -159,6 +159,7 @@
 
 (deftest subtests-and-threads-mix ()
   (skip-in-a-worker)
+  (needs-threads)
   (let ((result (subtests 'fails-in-threads)))
     (is (equal '(("without context" :failed) ("with context" :failed)
                  ("made there" :errored))

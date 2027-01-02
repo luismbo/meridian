@@ -185,9 +185,11 @@ thread other than the test's own, and an error to signal if it has no owner."
         (setf foreign (and (not *in-test-thread*)
                            (or (current-test-result) *runs-in-progress*)
                            t))
-        ;; Only a location without a line of its own needs this, which one that
-        ;; is native seldom does, so do not spend time on it.
         (let ((location (result-location assertion)))
+          (when location
+            (setf (location-form location) (result-form assertion)))
+          ;; Only a location without a line of its own needs this, which one
+          ;; that is native seldom does, so do not spend time on it.
           (when (and result location
                      (not (and (location-native location)
                                (eq (result-status assertion) :passed))))
@@ -282,7 +284,10 @@ Returns if it should do so.  Otherwise records it and ends the thread."
                                           condition error-pointer)
   (declare (ignore error-pointer))
   (error-with-backtrace-in-thread condition)
-  (call-next-method))
+  (if (and (not *in-test-thread*) (current-clock))
+      ;; The test may be waiting for this thread.
+      (call-with-clock-stopped (lambda () (call-next-method)))
+      (call-next-method)))
 
 (defun underlying-hook ()
   "This thread's debugger hook, looking through our own."

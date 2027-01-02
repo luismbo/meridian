@@ -83,11 +83,12 @@ variable keeps the error at run time where the test needs it.")
 (defun only-test (run)
   (first (meridian:all-test-results run)))
 
-(defun needs-exact-locations ()
-  #-sbcl (skip "exact locations are only implemented for SBCL"))
-
 (defun needs-timeouts ()
-  #-sbcl (skip "timeouts are only implemented for SBCL"))
+  (unless meridian::*timers-p*
+    (skip "timeouts need threads that can be interrupted")))
+
+(defun needs-threads ()
+  #+clisp (skip "needs threads"))
 
 (defun marker-line (file marker)
   (let* ((text (meridian::file-text file))
@@ -101,7 +102,6 @@ variable keeps the error at run time where the test needs it.")
 (deftest assertion-location-is-exact ()
   "A failure must name the line the assertion was written on, not the line
 the test was defined on."
-  (needs-exact-locations)
   (let* ((run (fixture 'known-line))
          (result (only-test run))
          (assertion (first (meridian:result-assertions result)))
@@ -118,7 +118,6 @@ the test was defined on."
       (is (= expected reported)))))
 
 (deftest location-renders-as-file-and-line ()
-  (needs-exact-locations)
   (let* ((run (fixture 'known-line))
          (assertion (first (meridian:result-assertions (only-test run))))
          (rendered (meridian:location-string (meridian:result-location assertion))))
@@ -136,8 +135,7 @@ the test was defined on."
                                 (concatenate 'string "(deftest " "known-line "))))
     (is (integerp expected))
     (is (eql expected (meridian:location-line location)))
-    #-sbcl (is (eql expected (meridian:location-line check)))
-    #+sbcl (is (< expected (meridian:location-line check)))))
+    (is (< expected (meridian:location-line check)))))
 
 (deftest definitions-are-found-in-the-text ()
   (flet ((line (name &rest lines)
@@ -153,6 +151,38 @@ the test was defined on."
     (is (eql 4 (line 'foo "(in-package #:cl-user)" "(deftest foo ())"
                      "(in-package #:meridian-fixtures)" "(deftest foo ())")))
     (is (null (line 'foo "(defun foo ())" "(" "(foo)" "")))))
+
+(defmacro checks-something (form &optional description)
+  (declare (ignore form description))
+  nil)
+
+(defun found-line (form &rest lines)
+  "The line of LINES where FORM is found, as it is on Lisps that have to look."
+  (let* ((text (format nil "~{~a~%~}" lines))
+         (table (nth-value 1 (meridian::read-toplevel-form text 0 '#:meridian/test)))
+         (offset (meridian::find-check form table)))
+    (and offset (values (meridian::line-and-column text offset)))))
+
+(deftest checks-are-found-in-the-text ()
+  (is (eql 2 (found-line '(= 1 2) "(progn (= 2 1)" " (checks-something" "  (= 1 2)))")))
+  (is (eql 3 (found-line '(= 1 2) "(progn (= 2 1)" " (list" "  (= 1 2)))")))
+  (is (eql 2 (found-line 'x "(progn x" " (checks-something x))")))
+  (is (eql 2 (found-line '(not (f x)) "(progn x" " (checks-something (f x)))")))
+  (is (eql 2 (found-line '(checks-something) "(progn x" " (checks-something \"why\"))")))
+  (is (eql 2 (found-line '(checks-something 1 2) "(progn x" " (checks-something 1))")))
+  (is (eql 2 (found-line '(f #:g "A" #(1 a) `(b ,c)) "(progn (f #:g \"a\")"
+                         " (f #:g \"A\" #(1 a) `(b ,c)))"))))
+
+(deftest a-check-that-might-be-either-is-not-found ()
+  (is (null (found-line '(= 1 2) "(progn (checks-something (= 1 2))"
+                        " (checks-something (= 1 2)))")))
+  (is (null (found-line '(= 1 2) "(progn (= 1 3))"))))
+
+(deftest offsets-in-bytes-become-offsets-in-characters ()
+  (let ((text (map 'string #'code-char '(97 233 8364 98))))
+    (is (equal '(0 1 2 3 4)
+               (mapcar (lambda (bytes) (meridian::character-offset text bytes))
+                       '(0 1 3 6 7))))))
 
 (deftest unresolvable-location-does-not-error ()
   "Resolution happens inside the failure reporter; it must never signal."
@@ -355,7 +385,6 @@ CI silently rejects, which is worse than losing them."
     (is (search "# SKIP" tap))))
 
 (deftest github-annotations-carry-a-file-and-line ()
-  (needs-exact-locations)
   (let ((text (with-output-to-string (s)
                 (meridian:write-results (fixture 'known-line) :github s))))
     (is (search "::error file=" text))

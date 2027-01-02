@@ -23,6 +23,7 @@
                ;; happens, so *REPORTER* and REPORT-CHECK must already exist.
                (:file "report")
                (:file "threads")
+               (:file "timer")
                (:file "timeout")
                (:file "assertions")
                (:file "subtest")
@@ -80,8 +81,9 @@
                "meridian/stefil" "meridian/5am" "meridian/rove"
                "meridian/parachute"
                ;; Miser has threads, but bordeaux-threads has no port to it.
-               (:feature (:not :miser) "bordeaux-threads")
-               (:feature (:not :miser) "meridian/parallel"))
+               ;; CLISP seldom has any.
+               (:feature (:not (:or :miser :clisp)) "bordeaux-threads")
+               (:feature (:not (:or :miser :clisp)) "meridian/parallel"))
   :pathname "tests/"
   :serial t
   :components ((:file "threads") (:file "suite") (:file "running") (:file "integrity")

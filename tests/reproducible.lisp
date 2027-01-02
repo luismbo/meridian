@@ -113,7 +113,7 @@
 (deftest exact-after-a-variable ()
   (list '#.*list*)
   (is (= 1 2)))
-(deftest inexact-after-a-call ()
+(deftest after-a-call ()
   (list '#.(list 1 (list 2 3)))
   (is (= 1 2)))
 ")
@@ -137,18 +137,16 @@
       (mapc #'meridian:remove-test names))))
 
 (deftest read-time-evaluation-does-not-hide-the-line ()
-  (needs-exact-locations)
   (skip-in-a-worker)
   ;; Without the #+#. form, which would have to be evaluated.
   (let ((source (remove-lines "#+#." *read-eval-source*)))
-    (is (equal '(5 9 10)
+    (is (equal '(5 9 12)
                (failure-lines source '(mr-read-eval::exact-before
                                        mr-read-eval::exact-after-a-variable
-                                       ;; The line of the DEFTEST.
-                                       mr-read-eval::inexact-after-a-call)))))
-  ;; Where a form might have been skipped, forms cannot be counted, so this too
-  ;; is the line of the DEFTEST.
-  (is (equal '(5)
+                                       mr-read-eval::after-a-call)))))
+  ;; Where a form might have been skipped, forms cannot be counted, so the check
+  ;; is looked for in the DEFTEST.
+  (is (equal '(6)
              (failure-lines *read-eval-source* '(mr-read-eval::exact-before)))))
 
 (defun remove-lines (prefix text)

@@ -16,7 +16,7 @@
 ;;;;   * A test where everything was skipped is itself skipped, though those that
 ;;;;     depend on it run, as in Parachute.
 ;;;;   * INTERACTIVE offers meridian's restarts.
-;;;;   * *ABORT-ON-TIMEOUT-P* only works on SBCL.
+;;;;   * *ABORT-ON-TIMEOUT-P* only works where MERIDIAN's :TIMEOUT does.
 
 (defpackage #:parachute
   (:nicknames #:org.shirakumo.parachute)
@@ -354,26 +354,29 @@ one of the symbol, and then the current one."
        (lambda ()
          (call-noting-skips
           (lambda ()
-            (meridian:call-recording-errors (lambda () (call-body test)))
-            (run-children test)
-            (check-time-limit test start))))
+            (let ((aborted (meridian:call-recording-errors
+                            (lambda () (call-body test)))))
+              (run-children test)
+              (check-time-limit test start aborted)))))
        (fixtures test)))))
 
 (defun call-body (test)
+  "Returns true if the time limit of TEST put an end to it."
   (flet ((body ()
            (mapc #'funcall (if (serial test) (thunks test) (shuffle (thunks test))))))
     (if (and *abort-on-timeout-p* (time-limit test))
-        ;; CHECK-TIME-LIMIT reports it.
-        #+sbcl (handler-case (sb-ext:with-timeout (time-limit test) (body))
-                 (sb-ext:timeout ()))
-        #-sbcl (body)
-        (body))))
+        (handler-case
+            (progn (meridian:call-with-timeout (time-limit test) #'body)
+                   nil)
+          (meridian:test-timed-out () t))
+        (progn (body) nil))))
 
-(defun check-time-limit (test start)
+(defun check-time-limit (test start aborted)
   (let ((limit (time-limit test))
         (duration (/ (- (get-internal-real-time) start)
                      internal-time-units-per-second)))
-    (when (and limit (< limit duration))
+    ;; A coarse clock may say that an aborted test took just less.
+    (when (and limit (or aborted (< limit duration)))
       (meridian:record-check nil `(:time-limit ,limit) nil '()
                              "The test took ~,3fs." (list duration)))))
 
@@ -615,9 +618,14 @@ The second value is an alist that explains it."
       #+ecl
       ;; Its package may not exist before the compiler is loaded.
       (when (string= (type-of condition) '#:compiler-error)
-        (ignore-errors
-         (find-if (lambda (argument) (typep argument 'condition))
-                  (slot-value condition 'si::format-arguments))))
+        (or (ignore-errors
+             (find-if (lambda (argument) (typep argument 'condition))
+                      (slot-value condition 'si::format-arguments)))
+            ;; In spite of its name it is not an ERROR.
+            (unless (typep condition 'error)
+              (make-condition 'simple-error
+                              :format-control "~a"
+                              :format-arguments (list (princ-to-string condition))))))
       condition))
 
 (defun compile-form (form type)

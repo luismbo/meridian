@@ -97,6 +97,12 @@
 
 ;;; Children
 
+;;; Not with the others, which are all run more than once.
+(defpackage #:mc-parachute-slow (:use #:cl #:parachute))
+(in-package #:mc-parachute-slow)
+
+(define-test far-too-slow :time-limit 0.1 (sleep 20))
+
 (defpackage #:mc-parachute-family (:use #:cl #:parachute))
 (in-package #:mc-parachute-family)
 
@@ -160,13 +166,20 @@
 
 (deftest parachute-checks-know-their-line ()
   (skip-in-a-worker)
-  (needs-exact-locations)
   (let ((lines (loop for check in (meridian:result-assertions
                                    (parachute-result 'mc-parachute::failures))
                      collect (meridian:location-line
                               (meridian:resolve-location
                                (meridian:result-location check))))))
     (is (equal (loop for i below 14 collect (+ i (first lines))) lines))))
+
+(deftest parachute-can-abort-on-timeout ()
+  (skip-in-a-worker)
+  (needs-timeouts)
+  (let* ((parachute:*abort-on-timeout-p* t)
+         (result (parachute-result 'mc-parachute-slow::far-too-slow)))
+    (is (equal '(:failed) (check-statuses result)))
+    (is (< (meridian:result-duration result) 5))))
 
 (deftest parachute-compiling ()
   (skip-in-a-worker)

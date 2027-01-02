@@ -109,6 +109,31 @@ jobs:
           JOBS: 4
         run: ros -L "${LISP%%/*}" +Q -l ~/quicklisp/setup.lisp -l .github/run-tests.lisp < /dev/null
 
+  # Has no threads, so the tests that need any, or timeouts, are skipped.
+  clisp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install CLISP
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clisp sbcl
+          clisp --version
+
+      # For its ASDF, as CLISP comes without.  SBCL is quicker to install it with.
+      - name: Install Quicklisp
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/quicklisp.lisp" https://beta.quicklisp.org/quicklisp.lisp
+          echo "$QUICKLISP_SHA256  $RUNNER_TEMP/quicklisp.lisp" | sha256sum --check
+          sbcl --noinform --non-interactive \
+               --load "$RUNNER_TEMP/quicklisp.lisp" \
+               --eval "(quicklisp-quickstart:install :dist-url \"$QUICKLISP_DIST\")"
+
+      - name: Run the tests
+        run: clisp -q -q -norc -on-error exit -i ~/quicklisp/setup.lisp .github/run-tests.lisp < /dev/null
+
   # Not by way of Roswell: 26.10.119 does not know Miser, and its development
   # version only finds Miser 0.0.1, which has no threads.  The tests that need
   # bordeaux-threads are skipped, as that has no port to Miser yet.

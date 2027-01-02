@@ -11,7 +11,7 @@
   (if to
       (with-open-file (stream to :direction :output :if-exists :supersede
                                  :if-does-not-exist :create
-                                 :external-format :utf-8)
+                                 :external-format *utf-8*)
         (write-results run format stream)
         (truename to))
       (write-results run format *standard-output*)))

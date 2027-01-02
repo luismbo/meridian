@@ -10,32 +10,27 @@
 (defvar *timeout* nil "The seconds that the current test may take, or NIL.")
 
 (defun call-with-timeout (seconds thunk)
-  (if (null seconds)
-      (funcall thunk)
-      (%call-with-timeout seconds thunk)))
+  "Call THUNK, or signal the error TEST-TIMED-OUT if it takes more than SECONDS,
+which may be NIL for no limit.  Time spent in the debugger does not count."
+  (cond ((or (null seconds) (not (plusp seconds)))
+         (funcall thunk))
+        (*timers-p*
+         (handler-case
+             (call-with-clock seconds (lambda ()
+                                        (let ((*timeout* seconds)) (funcall thunk))))
+           (#+sbcl sb-ext:timeout #-sbcl time-up ()
+             (error 'test-timed-out :seconds seconds))))
+        (t
+         (unless *timeout-warned*
+           (setf *timeout-warned* t)
+           (warn "meridian: :TIMEOUT is unsupported on this implementation; ~
+                  ignoring it."))
+         (funcall thunk))))
 
 (defun timeout-p (condition)
   "True when CONDITION says that time is up for something around the code that
 was interrupted."
-  #+sbcl (typep condition 'sb-ext:timeout)
-  #-sbcl (progn condition nil))
-
-#-sbcl
-(defun %call-with-timeout (seconds thunk)
-  (declare (ignore seconds))
-  (unless *timeout-warned*
-    (setf *timeout-warned* t)
-    (warn "meridian: :TIMEOUT is unsupported on this implementation; ignoring it."))
-  (funcall thunk))
-
-#+sbcl
-(defun %call-with-timeout (seconds thunk)
-  (if (plusp seconds)
-      (handler-case
-          (call-with-clock seconds (lambda ()
-                                     (let ((*timeout* seconds)) (funcall thunk))))
-        (sb-ext:timeout () (error 'test-timed-out :seconds seconds)))
-      (funcall thunk)))
+  (typep condition #+sbcl 'sb-ext:timeout #-sbcl 'time-up))
 
 ;;; ------------------------------------------------------------------
 ;;; Clocks
@@ -57,22 +52,15 @@ was interrupted."
 ;;; Timers are set and cancelled without holding the result lock: SBCL waits for
 ;;; one that is going off, whose thread may want the lock.
 
-(defun set-timer (clock)
-  (declare (ignorable clock))
-  #+sbcl
-  (sb-ext:schedule-timer (clock-timer clock) (max (clock-left clock) 0.001)))
-
-(defun cancel-timer (clock)
-  (declare (ignorable clock))
-  #+sbcl
-  (sb-ext:unschedule-timer (clock-timer clock)))
+(defun start-timer (clock)
+  (set-timer (clock-timer clock) (clock-left clock)))
 
 (defun stop-clock (clock)
   (when (with-result-lock
           (when (= 1 (incf (clock-stops clock)))
             (decf (clock-left clock) (- (now) (clock-started clock)))
             t))
-    (cancel-timer clock)))
+    (cancel-timer (clock-timer clock))))
 
 (defun restart-clock (clock)
   (when (with-result-lock
@@ -80,20 +68,23 @@ was interrupted."
                      (not (clock-over clock)))
             (setf (clock-started clock) (now))
             t))
-    (set-timer clock)))
+    (start-timer clock)))
 
-#+sbcl
 (defun call-with-clock (seconds thunk)
-  "Call THUNK, and signal SB-EXT:TIMEOUT in it when SECONDS have passed, not
-counting time in the debugger."
-  (let ((clock (make-clock :outer (current-clock) :left seconds :started (now))))
+  "Call THUNK, and signal SB-EXT:TIMEOUT or TIME-UP in it when SECONDS have
+passed, not counting time in the debugger."
+  (let ((clock (make-clock :outer (current-clock) :left seconds :started (now)))
+        #+ccl (level ccl::*break-level*))
     (setf (clock-timer clock)
-          (sb-ext:make-timer
+          (make-timer
            (lambda ()
              ;; Another thread may just have stopped it.
-             (when (and (zerop (clock-stops clock)) (not (clock-over clock)))
-               (cerror "Continue" 'sb-ext:timeout :seconds seconds)))
-           :name "meridian timeout"))
+             (when (and (zerop (clock-stops clock)) (not (clock-over clock))
+                        ;; BREAK does not call a hook on CCL, so the clock went
+                        ;; on.  Leave alone whoever is in there.
+                        #+ccl (<= ccl::*break-level* level))
+               (cerror "Continue" #+sbcl 'sb-ext:timeout #-sbcl 'time-up
+                       :seconds seconds)))))
     (unwind-protect
          (let* ((*test-context* (make-test-context :clock clock))
                 (hook (symbol-value *hook-variable*))
@@ -101,11 +92,11 @@ counting time in the debugger."
                 (*hook-outside-test* (if (eq hook 'stop-clock-hook)
                                          *hook-outside-test*
                                          hook)))
-           (set-timer clock)
+           (start-timer clock)
            (progv (list *hook-variable*) (list 'stop-clock-hook)
              (funcall thunk)))
       (setf (clock-over clock) t)
-      (cancel-timer clock))))
+      (cancel-timer (clock-timer clock)))))
 
 (defun call-with-clock-stopped (thunk)
   "Call THUNK with the clock of the current test stopped, and those of the tests

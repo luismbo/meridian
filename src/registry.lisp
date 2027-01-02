@@ -68,6 +68,9 @@ merely moved within it is not a duplicate."
         (and old-file new-file
              (or (string/= old-file new-file)
                  (and (equal (test-load-stamp old) (test-load-stamp new))
+                      ;; Some know it only when compiling, or never.
+                      (location-position old-location)
+                      (location-position new-location)
                       (not (equal (location-position old-location)
                                   (location-position new-location))))))))))
 
